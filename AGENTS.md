@@ -35,6 +35,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
     - `store.ts`: Szenen anlegen (auch als Kopie), umbenennen, löschen und ihnen eine neue Adresse geben, je mit Eintrag im Verlauf; Größe und Einstellungen der ersten Szene schreiben für `save-content.ts`; was danach noch zu tun ist, steht an jeder Funktion.
     - `save-content.ts`: alles Geänderte einer Szene mit einer Anfrage speichern (Vergleich je Feld, eine Transaktion, ein Eintrag im Verlauf, je Seite eine Nachricht).
     - `widget-content.ts`: Name, Einstellungen und Adresse eines Widgets für `save-content.ts`: Form und Größe prüfen, über `content_print` und `address_revision` vergleichen; geprüft und geschrieben wird mit den Funktionen aus `widgets/store.ts`.
+    - `scene-rules.ts`: Regeln, die mit einer Szene entstehen (für `save-content.ts`): Form prüfen; anlegen nur, wenn der Alert danach dort liegt und an ist, und nie zweimal (`record_id` vom Sender).
     - `tokens.ts`: Medien-Token der weiteren Szenen, nur im Speicher und passend zur gespeicherten Link-Kennung.
     - `alert-places.ts`: in welchen Szenen ein Ereignis spielt und an welchem Platz, auch beim Replay; Zeilen aus `overlay_alert` (Zeile heißt: liegt dort) lesen und als Ganzes schreiben (Zurückholen, Duplikat); welche Alerts in einer Szene eingeschaltet sind; was die API je Alert darüber sagt (`places`).
     - `place-alerts.ts`: einen Alert in eine Szene legen oder herausnehmen, seinen Schalter und Platz dort lesen, vergleichen und schreiben (für `save-content.ts`; in `main` schreibt der Platz `doc.frame`); Zeilen für ein Duplikat (`copy_of`).
@@ -52,7 +53,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
     - Zurückholen, prüfen: `plan.ts` (Einstieg, rein lesend), `history.ts` (Verlauf lesen), `target.ts` (Zielzustand ohne Regeln), `plan-rules.ts` und `plan-variants.ts` (Regeln, Varianten, Reihenfolge), `repair.ts` (Verweise neu verbinden), `lookup.ts` (Verweisprüfung, auch beim Speichern und Importieren), `upgrade.ts` (alte Stände umwandeln), `merge.ts` (Varianten einfügen, Gewichte, neue Namen), `removal.ts` (Importiertes entfernen), `usage.ts` (wartende Ereignisse), `steps.ts` (Vertrag der Schritte).
     - Zurückholen, anwenden: `apply.ts` (Plan neu rechnen und in einer Transaktion schreiben).
   - `widgets/`: Widgets, die im Overlay eingeblendet werden, freie Funktionen mit schmalem Kontext (`context.ts`).
-    - `store.ts`: lesen, anlegen, ändern, löschen, je mit Eintrag im Verlauf (`changeElement`); ob eine Art angelegt werden darf.
+    - `store.ts`: lesen, anlegen, kopieren (`copy_of`, samt Adresse), ändern, löschen, je mit Eintrag im Verlauf (`changeElement`); ob eine Art angelegt werden darf.
     - `live.ts`: ein- und ausblenden, je Szene oder in allen, in denen das Widget liegt (`widget_live` samt `widget_live_overlay`, ohne Eintrag im Verlauf), Fälliges ausblenden, die Nachrichten `widgets` und `widget_data` je Szene senden; laufende Runde im Speicher mit der Datenbank abgleichen, laden und verwerfen.
     - `scenes.ts`: in welchen Szenen ein Widget liegt und in welchen sein Lauf zu sehen ist (`widget_live_overlay`); blendet dort aus, wo es nicht mehr liegt.
     - `kinds.ts`: was eine Art auf dem Server tut: ob es etwas zu zeigen gibt, ihr Stand und was das Overlay bekommt (auch Bildadressen und die Adresse einer fremden Seite).
@@ -82,6 +83,7 @@ Den Weg eines Events und die Ablage des Zustands beschreibt das [README](README.
   - `overlay-caps.ts`: Fähigkeiten der Overlay-Seite aus `hello.caps` (auch ob sie fremde Seiten zeigt, darf oder nicht kennt) und die Fassung der Szene je Ziel.
   - `rule-preview.ts`: Prüfung der Eingaben der Regelvorschau.
   - `rule-position.ts`: Stelle einer neuen Regel, am Ende oder direkt unter einer anderen.
+  - `rule-create.ts`: freie Funktionen, die eine neue Regel prüfen und samt Eintrag im Verlauf schreiben, für `POST /rules` und das Speichern einer Szene.
   - `voice-preview.ts`: freie Funktion für `POST /voices/preview`: Textlänge wie im Stream, Grenze für neu erzeugte Hörproben.
   - `scene-media.ts`: Medien eines Alerts, wie die Szene sie braucht, die Adresse einer Datei für die Seiten einer Szene (mit deren Token) und der Austausch der Medien-Token einer gebauten Szene.
   - `media-file.ts`: freie Funktionen dazu, die Datei eines Mediums zu ersetzen.

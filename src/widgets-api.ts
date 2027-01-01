@@ -20,6 +20,7 @@ export async function handleWidgetsApi(request: Request, env: Env, channel: Widg
     const parsed = await readApiJson(request, WIDGET_REQUEST_BYTES);
     if (!parsed.ok) return apiError(parsed.error, parsed.status);
     const create = (): Promise<Response> => channel.fetch(channelRequest(path, request, { json: parsed.value, actor: caller.actor }));
+    // A copy names no kind and needs no slot: of a kind that reads the chat there is only one.
     const { kind } = parsed.value;
     const needsChat = typeof kind === "string" && widgetKindInfo(kind)?.needsChat === true;
     // Also if the channel already needs the chat for a rule: one that came with an import can still wait for its slot.

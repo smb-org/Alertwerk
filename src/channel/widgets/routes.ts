@@ -6,7 +6,7 @@ import { identityConflict } from "../store-failure";
 import { widgetChatState } from "./chat-state";
 import type { WidgetContext } from "./context";
 import { hideWidget, sendWidgets, showWidget } from "./live";
-import { createWidget, deleteWidget, listWidgets, readWidgets, updateWidget, type WidgetResult } from "./store";
+import { copyWidget, createWidget, deleteWidget, listWidgets, readWidgets, updateWidget, type WidgetResult } from "./store";
 
 export interface WidgetRouteContext extends WidgetContext, RuleNeedsContext {
   invalidateRuleCache(): void;
@@ -17,10 +17,16 @@ export async function handleWidgetRoute(ctx: WidgetRouteContext, request: Reques
   actor: ChangeActor): Promise<Response | null> {
   if (path === "/widgets" && request.method === "GET") return apiJson({ widgets: listWidgets(ctx) });
   if (path === "/widgets" && request.method === "POST") {
-    const body = await readBody(request, ["kind", "name", "settings", "address"]);
+    const body = await readBody(request, ["kind", "name", "settings", "address", ...COPY_KEYS]);
     if (body instanceof Response) return body;
+    const problem = copyProblem(body);
+    if (problem) return apiValidation([problem]);
     const input = { kind: text(body.kind), name: text(body.name), settings: body.settings, address: body.address };
-    const made = followingNeeds(ctx, () => createWidget(ctx, input, actor, Date.now()));
+    // No `await` from here on: the original is compared and copied in one go.
+    const made = followingNeeds(ctx, () => body.copy_of === undefined ? createWidget(ctx, input, actor, Date.now())
+      : copyWidget(ctx, { copy_of: body.copy_of, name: input.name,
+        expected_content_print: body.expected_content_print as string | undefined,
+        expected_address_revision: body.expected_address_revision as number | null | undefined }, actor, Date.now()));
     // Only now has the channel asked for the chat.
     if (made.ok) made.widget.chat = widgetChatState(ctx, made.widget.kind);
     return answer(made, 201);
@@ -65,6 +71,22 @@ export async function handleWidgetRoute(ctx: WidgetRouteContext, request: Reques
     return done();
   }
   return null;
+}
+
+const COPY_KEYS = ["copy_of", "expected_content_print", "expected_address_revision"] as const;
+
+/** What keeps a request from being either a new widget or a copy. Never repeats a value: one can be an address. */
+function copyProblem(body: Record<string, unknown>): { field: string; code: string } | null {
+  const { expected_content_print: print, expected_address_revision: revision } = body;
+  if (body.copy_of === undefined) {
+    return print === undefined && revision === undefined ? null : { field: "copy_of", code: "required" };
+  }
+  // The copy has all three from the original.
+  const double = ["kind", "settings", "address"].find((key) => body[key] !== undefined);
+  if (double) return { field: double, code: "mutually_exclusive" };
+  if (print !== undefined && typeof print !== "string") return { field: "expected_content_print", code: "shape" };
+  return revision === undefined || revision === null || Number.isSafeInteger(revision) ? null
+    : { field: "expected_address_revision", code: "shape" };
 }
 
 /** For a change of which widgets there are: a widget can need the chat, as a rule can. */

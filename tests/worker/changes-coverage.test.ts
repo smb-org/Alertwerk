@@ -93,7 +93,7 @@ const CHANGES_ROUTES: Record<string, Coverage> = {
 
 const OPERATION: Coverage = { not: "Betrieb, keine Konfiguration" };
 const WIDGET_WRITES: Record<string, Coverage> = {
-  "POST /widgets": logged("Widget anlegen"), "PUT /widgets/*": logged("Widget ändern"), "DELETE /widgets/*": logged("Widget löschen")
+  "POST /widgets": logged("Widget anlegen", "Widget kopieren"), "PUT /widgets/*": logged("Widget ändern"), "DELETE /widgets/*": logged("Widget löschen")
 };
 
 /** `src/widgets-api.ts`. */
@@ -107,7 +107,8 @@ const CHANNEL_WIDGET_ROUTES: Record<string, Coverage> = { "GET /widgets": READS,
 const OVERLAYS_ROUTES: Record<string, Coverage> = {
   "GET /overlays": READS, "POST /overlays": logged("Szene anlegen"), "PUT /overlays/*": logged("Szene ändern"),
   "POST /overlays/*/rotate": logged("Szenen-Link", "Hauptszenen-Link"), "DELETE /overlays/*": logged("Szene löschen"),
-  "PUT /overlays/*/content": logged("Szene speichern", "Alert platzieren", "Alert ausschalten"), "PUT /topfi/overlay": logged("Topfi verlegen")
+  "PUT /overlays/*/content": logged("Szene speichern", "Alert platzieren", "Alert ausschalten", "Regel mit der Szene anlegen"),
+  "PUT /topfi/overlay": logged("Topfi verlegen")
 };
 const CHANNEL_OVERLAY_ROUTES: Record<string, Coverage> = { ...OVERLAYS_ROUTES, "POST /overlays/*/rotate": logged("Szenen-Link") };
 
@@ -440,6 +441,10 @@ const CALLS: Record<string, Call> = {
   } },
   "Widget anlegen": { action: "create", kinds: ["widget"], write: async () =>
     ({ method: "POST", path: "/widgets", body: { kind: "hot_words", name: "Neu" } }) },
+  "Widget kopieren": { action: "create", kinds: ["widget"], write: async (channel) => {
+    const original = await call(channel, "POST", "/widgets", { kind: "web_page", name: "Original", address: "https://widget.example/seite" });
+    return { method: "POST", path: "/widgets", body: { name: "Kopie", copy_of: original.record_id } };
+  } },
   "Widget ändern": { action: "update", kinds: ["widget"], write: async (channel) => {
     const widget = await newWidget(channel);
     return { method: "PUT", path: `/widgets/${String(widget.id)}`, body: { name: "Umbenannt", ...identity(widget) } };
@@ -466,6 +471,12 @@ const CALLS: Record<string, Call> = {
   "Alert ausschalten": { action: "update", kinds: ["alert"], write: async (channel) => {
     const alert = await newAlert(channel);
     return { method: "PUT", path: "/overlays/main/content", body: { alerts: [{ id: alert.id, record_id: alert.record_id, on: false }] } };
+  } },
+  // Together with a place the scene has an entry of its own.
+  "Regel mit der Szene anlegen": { action: "create", kinds: ["rule"], write: async (channel) => {
+    const alert = await newAlert(channel);
+    return { method: "PUT", path: "/overlays/main/content", body: { rules: [{ record_id: crypto.randomUUID(), event_type: "channel.raid",
+      name: "Bei Raid", alert: { id: alert.id, record_id: alert.record_id } }] } };
   } },
   "Szene speichern": { action: "update", kinds: ["alert", "overlay", "settings", "widget"], write: async (channel) => {
     const [overlay, alert, widget] = [await newOverlay(channel), await newAlert(channel), await newWidget(channel)];

@@ -1,5 +1,8 @@
 import type { ChangeActor, ChangeActorRole } from "../../shared/changes";
-import type { OverlayInfo, SceneContent, SceneContentResult } from "../../shared/overlays";
+import {
+  SCENE_RULE_LIMIT, SCENE_RULE_TYPES, type OverlayInfo, type SceneContent, type SceneContentResult, type SceneRule
+} from "../../shared/overlays";
+import { RULE_NAME_MAX } from "../../shared/types";
 import { WIDGET_LIMIT } from "../../shared/widgets";
 import { AuthorizationError } from "../changes/authorize";
 import { ALERT_LIMIT, MAIN_OVERLAY, WIDGET_REQUEST_BYTES } from "../constants";
@@ -91,7 +94,7 @@ export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Requ
   }
   const content = path.match(/^\/overlays\/([A-Za-z0-9_-]{1,40})\/content$/u);
   if (content && request.method === "PUT") {
-    const body = await readBody(request, ["size", "alerts", "widgets", "topfi"], CONTENT_REQUEST_BYTES);
+    const body = await readBody(request, ["size", "alerts", "widgets", "topfi", "rules"], CONTENT_REQUEST_BYTES);
     if (body instanceof Response) return body;
     const saved = await saveContent(ctx, content[1]!, body, actor);
     if (!saved.ok) return refuse(saved);
@@ -113,9 +116,9 @@ export async function handleOverlayRoute(ctx: OverlayRouteContext, request: Requ
 }
 
 /**
- * The longest text of a `SceneContent`: as many alerts and widgets as there can be, each with everything it can have, and
- * for each widget `WIDGET_REQUEST_BYTES` for `content` and `address`. So whatever is valid fits, and what is too long for a
- * widget is refused for that widget.
+ * The longest text of a `SceneContent`: as many alerts and widgets as there can be, each with everything it can have, for
+ * each widget `WIDGET_REQUEST_BYTES` for `content` and `address`, and as many rules as a request takes. So whatever is valid
+ * fits, and what is too long for a widget is refused for that widget.
  */
 function contentRequestBytes(): number {
   // No number has a longer text in JSON.
@@ -126,8 +129,12 @@ function contentRequestBytes(): number {
   const size = { w: number, h: number };
   // No key of a scene is longer than the routes take.
   const topfi = { ...place, placed: true as const, from: "0".repeat(40) };
+  // No character takes more in JSON than one that has to be escaped.
+  const rule: SceneRule = { record_id: element.record_id, name: "\u0001".repeat(RULE_NAME_MAX),
+    event_type: SCENE_RULE_TYPES.reduce((long, type) => type.length > long.length ? type : long),
+    alert: { id: element.id, record_id: element.record_id } };
   const longest: SceneContent = { size: { from: size, to: size }, alerts: Array(ALERT_LIMIT).fill({ ...element, on: false }),
-    widgets: Array(WIDGET_LIMIT).fill({ ...element, shown: "auto" }), topfi };
+    widgets: Array(WIDGET_LIMIT).fill({ ...element, shown: "auto" }), topfi, rules: Array(SCENE_RULE_LIMIT).fill(rule) };
   return JSON.stringify(longest).length + WIDGET_LIMIT * WIDGET_REQUEST_BYTES;
 }
 

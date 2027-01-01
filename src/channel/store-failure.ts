@@ -6,10 +6,11 @@ export interface StoreFailure {
   fields?: Array<{ field: string; code: string }>;
   /** Of the record as it is now, for a conflict. */
   revision?: number;
+  /** The same; for a rule that comes with a scene, its id in the request. */
   record_id?: string;
   /** Which record of the request it is about, if that names several; `kind` if they are of several kinds. */
   id?: number;
-  kind?: "alert" | "widget" | "topfi";
+  kind?: "alert" | "widget" | "topfi" | "rule";
   /** What of a widget somebody else changed, for a conflict about its content. */
   part?: "content" | "address";
 }

@@ -34,6 +34,9 @@ export const RULE_EVENT_TYPES = [
 
 export type RuleEventType = typeof RULE_EVENT_TYPES[number];
 
+/** Zeichen im Namen einer Regel. */
+export const RULE_NAME_MAX = 80;
+
 export function ruleEventTypeFor(type: EventType): RuleEventType | null {
   if (type === "channel.subscribe" || type === "channel.subscription.message") return "alertwerk.sub";
   if (type === "stream.online" || type === "stream.offline") return null;

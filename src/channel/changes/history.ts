@@ -189,6 +189,11 @@ export function latestDeletion(ctx: HistoryContext, kind: ChangeElementKind, key
   return last && last.stateVersion !== null && last.afterPrint === null ? last : null;
 }
 
+/** Whether the history names this element, also in an entry that has expired but is still there. */
+export function isRecorded({ sql }: Pick<HistoryContext, "sql">, kind: ChangeElementKind, key: string): boolean {
+  return sql.exec("SELECT 1 FROM change_element WHERE element_kind = ? AND element_key = ? LIMIT 1", kind, key).toArray().length > 0;
+}
+
 /** All rule changes that removed something and all deletions of rules, the oldest first. */
 export function ruleLosses(ctx: HistoryContext): HistoryElement[] {
   return readElements(ctx, `element.element_kind = 'rule' AND element.state_version IS NOT NULL
