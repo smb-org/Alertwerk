@@ -47,6 +47,10 @@ interface SceneWorkspaceProps {
   onOpenWidget: (id: number) => void;
   onTakeOut: (target: SceneTarget) => void;
   list: ReactNode;
+  /** „Hinzufügen“ über der Bühne, solange die Liste eingeklappt ist. */
+  barAction: ReactNode;
+  /** Für die Statuszeile: was zuletzt dazugekommen ist. */
+  announcement: string;
   /** Zwischen den beiden Knöpfen zum Einklappen. */
   status: ReactNode;
   /** Zwischen der Zeile und der Bühne; die Bühne wird um so viel kleiner. */
@@ -59,7 +63,7 @@ interface SceneWorkspaceProps {
 /** Eigene Komponente, damit eine Geste Liste, Zeilen und Einstellungen der Szene nicht neu zeichnet. */
 export function SceneWorkspace({ sceneKey, columns, alerts, widgets, hasTopfi, media, background, active, edits, selectedId, selection,
   picksSeveral, onTargets, stageTargets, topfiSubtitles, topfiPreviewUrl, onSelect, onClear, onToggle, onOpen, onOpenWidget, onTakeOut,
-  list, status, notice, tools, sceneSettings }: SceneWorkspaceProps) {
+  list, barAction, announcement, status, notice, tools, sceneSettings }: SceneWorkspaceProps) {
   const { sceneSize, mainSize, topfiFrame, isReady, isLocked, hold, place } = edits;
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const [listId, settingsId] = [useId(), useId()];
@@ -125,6 +129,7 @@ export function SceneWorkspace({ sceneKey, columns, alerts, widgets, hasTopfi, m
     style={{ "--scene-ratio": String(sceneSize.w / sceneSize.h) } as CSSProperties}>
     <div className="scene-bar">
       {!isSingle && <ColumnToggle ref={listToggle} column="list" columns={columns} controls={listId} />}
+      {!isSingle && !open.list && barAction}
       {status}
       {!isSingle && <ColumnToggle ref={settingsToggle} column="settings" columns={columns} controls={settingsId} />}
     </div>
@@ -139,6 +144,7 @@ export function SceneWorkspace({ sceneKey, columns, alerts, widgets, hasTopfi, m
     {/* Steht immer da und nie in einer Spalte, die zu sein kann: Sonst hört ein Vorleser die erste Zahl nicht. */}
     <p className="sr-only" aria-live="polite" data-selection-count>
       {chosenAlerts.length > 1 || (picksSeveral && chosenAlerts.length > 0) ? selectionText(chosenAlerts.length) : ""}</p>
+    <p className="sr-only" aria-live="polite" data-scene-announce>{announcement}</p>
   </div>;
   const settingsColumn = <section key="settings" ref={settingsRef} id={settingsId} className="scene-column scene-settings-column"
     aria-label="Einstellungen" data-scene-settings hidden={!open.settings}>

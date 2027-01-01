@@ -37,6 +37,8 @@ const icons = {
   mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7" /></>,
   panelLeft: <><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><path d="M9.5 4.5v15M6 8h1M6 11h1" /></>,
   panelRight: <><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><path d="M14.5 4.5v15M17 8h1M17 11h1" /></>,
+  globe: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.8 3 2.8 15 0 18M12 3c-2.8 3-2.8 15 0 18" /></>,
+  plus: <path d="M12 5v14M5 12h14" />,
   plug: <path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0ZM12 17v4" />,
   sliders: <><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></>,
   topfi: <path d="M4.5 9h15l-1.5 10a2 2 0 0 1-2 1.5H8A2 2 0 0 1 6 19ZM3 9h18M9 5.5V3.5M12 5.5V3M15 5.5V3.5M9.5 13.5h5" />,

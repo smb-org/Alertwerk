@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { backStop } from "./back-stop";
 import { addressFromHash, hashOf, isSameAddress, type ViewAddress, type ViewId } from "./views";
 
 export interface ViewHistory extends ViewAddress {
@@ -52,7 +53,10 @@ export function useViewHistory(canLeave: (from: ViewAddress, to: ViewAddress) =>
       const next = addressFromHash(window.location.hash);
       stamp(nextIndex, next);
       const hasChanged = !isSameAddress(next, current.current);
-      if (hasChanged && !guard.current(current.current, next)) {
+      // Ein offenes Fenster schließt sich, die Ansicht bleibt: Gefragt wird dann nicht.
+      const stop = hasChanged ? backStop() : undefined;
+      stop?.();
+      if (hasChanged && (stop || !guard.current(current.current, next))) {
         returning = true;
         window.history.go(index.current - nextIndex);
         return;

@@ -24,7 +24,7 @@
 .scene-list{--row-bleed:8px;flex:0 0 256px;padding:8px 14px 0}
 .scene-settings-column{flex:0 0 280px;padding:0 14px 12px;overflow-y:auto}
 .scene-overview:not([data-columns="1"]) .scene-list-scroll{position:relative;flex:1;min-height:0;overflow-y:auto;margin-inline:-14px;padding:0 14px 12px}
-@media(min-width:1100px) and (max-width:1279px){.scene-list{flex-basis:224px}.scene-list .scene-list-head{gap:0}.scene-list-head .scene-pick-several{padding-left:4px}.scene-settings-column{flex-basis:256px}}
+@media(min-width:1100px) and (max-width:1279px){.scene-list{flex-basis:224px}.scene-list .scene-list-head{gap:4px}.scene-list .scene-add{gap:4px;padding:0 8px}.scene-list .scene-add .icon{display:none}.scene-settings-column{flex-basis:256px}}
 @media(min-width:1800px){.scene-list{flex-basis:288px}.scene-settings-column{flex-basis:340px}}
 
 /* Mitte: Zeile, Bühne, Zeile. Die Bühne passt in Breite und Höhe, die Zeile darunter folgt ihr. */
@@ -202,6 +202,12 @@
 .scene-pick-several{flex:none;height:36px;min-height:36px;margin-right:calc(-1*var(--row-bleed));padding:0 var(--row-bleed);border:0 solid transparent;border-width:4px 0;border-radius:12px;background:transparent;background-clip:padding-box;font-size:12px}
 .scene-pick-several[aria-pressed=true]{background-color:var(--color-picked);color:var(--color-picked-ink)}
 .scene-list-rows+.scene-list-head{margin-top:8px}
+/* Die Überschrift der Alerts trägt „Mehrere wählen“ an ihrem rechten Rand. */
+.scene-list-group{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;padding:0 var(--row-bleed)}
+.scene-list-group h3{padding-inline:0}
+.scene-list-group .scene-pick-several{height:32px;min-height:32px;border-width:2px 0}
+.scene-add{display:inline-flex;flex:none;align-items:center;gap:6px;height:32px;min-height:32px;padding:0 10px;font-size:13px;font-weight:600;white-space:nowrap}
+.scene-add.btn-primary{font-weight:700}
 .scene-list-rows{margin-inline:calc(-1*var(--row-bleed))}
 .scene-list-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:4px var(--row-bleed);border-radius:8px;cursor:pointer;user-select:none}
 .scene-list-row:focus-visible{outline:2px solid var(--color-signal);outline-offset:-2px}
@@ -294,3 +300,63 @@ a.scene-open{box-sizing:border-box;border:1px solid transparent;border-radius:va
 .scene-overview[data-columns="1"] :is(.scene-list-row,.scene-away-row){min-height:52px}
 .scene-overview[data-columns="1"] :is(.scene-list-tools input,.scene-list-action,.scene-pick-several){height:44px;min-height:44px}
 .scene-overview[data-columns="1"] .scene-open{flex-basis:44px;width:44px;height:44px;min-height:44px}
+.scene-overview[data-columns="1"] .scene-add{height:44px;min-height:44px}
+.scene-overview[data-columns="1"] .scene-list-group .scene-pick-several{height:44px;min-height:44px}
+
+/* Das Fenster „Hinzufügen“. Lage und Größe setzt scene-add-place.ts. Titel, Suche und Köpfe stehen fest, die Einträge rollen je Spalte. */
+/* Doppelte Klasse: muss gegen die Innenabstände von .float gewinnen. */
+.scene-add-window.float{position:fixed;inset:auto;box-sizing:border-box;max-width:none;max-height:none;margin:0;padding:0;overflow:hidden}
+.scene-add-window::backdrop{background:transparent}
+/* Am Ende einer Spalte rollte sonst die Seite dahinter weiter. */
+html:has(.scene-add-window){overflow:hidden}
+.scene-add-body{box-sizing:border-box;display:flex;flex-direction:column;gap:12px;height:100%;padding:16px;overflow-y:auto}
+.scene-add-body>.float-title{flex:none;padding-right:36px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scene-add-search{position:relative;display:block;flex:none}
+.scene-add-search input{box-sizing:border-box;width:100%;height:40px;padding:0 12px 0 38px}
+.scene-add-search>.icon{position:absolute;top:50%;left:12px;transform:translateY(-50%);color:var(--color-muted);pointer-events:none}
+.scene-add-window .seg{display:flex}
+.scene-add-window .seg small{margin-left:6px;font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
+.scene-add-window .seg button[aria-pressed=true]{background:var(--color-ground);color:var(--color-ink)}
+.scene-add-tabs{flex:none}
+.scene-add-tabs button{flex:1}
+.scene-add-columns{display:grid;flex:1;grid-template-columns:minmax(0,1fr) 268px;grid-template-rows:minmax(0,1fr);min-height:96px}
+.scene-add-columns>section{display:flex;flex-direction:column;gap:6px;min-width:0;min-height:0}
+.scene-add-columns>section[hidden]{display:none}
+.scene-add-columns h3{margin:0;font-size:14px;font-weight:700;letter-spacing:0;line-height:18px;text-transform:none}
+.scene-add-new{margin-left:16px;padding-left:16px;border-left:1px solid var(--color-float-rule)}
+.scene-add-new p{margin:0;color:var(--color-muted);font-size:13px;line-height:18px}
+.scene-add-filter{margin-left:-4px}
+.scene-add-scroll{position:relative;flex:1;min-height:0;margin:0 -8px 0 -4px}
+.scene-add-list{position:relative;height:100%;padding:0 4px 2px 0;overflow-y:auto;scroll-padding-bottom:44px;scrollbar-width:thin;scrollbar-gutter:stable}
+.scene-add-scroll[data-more]::after{position:absolute;right:12px;bottom:0;left:0;display:flex;align-items:flex-end;justify-content:center;height:44px;padding-bottom:3px;background:linear-gradient(transparent,var(--color-float) 62%);color:var(--color-muted);font-size:12px;font-weight:600;pointer-events:none;content:"weiter unten mehr"}
+.scene-add-group{margin:0;padding:8px 6px 2px;color:var(--color-muted);font-size:12px;font-weight:600}
+.scene-add-item{display:flex;align-items:center;gap:10px;box-sizing:border-box;width:100%;height:auto;min-height:44px;padding:4px 6px;border:0;border-radius:var(--r-ctl);background:transparent;text-align:left}
+.scene-add-item:hover:not([aria-disabled=true]),.scene-add-item:focus-visible{background:var(--color-float-hover)}
+.scene-add-item:focus-visible{outline-offset:-2px}
+.scene-add-item>.ev-icon{justify-content:center;width:18px;color:var(--color-muted)}
+.scene-add-item>.ev-icon[data-event-kind]:not([data-event-kind=unknown]){color:revert-layer}
+.scene-add-item>span:last-child{display:grid;flex:1;min-width:0;line-height:1.25}
+.scene-add-item strong,.scene-add-item small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scene-add-item strong{font-size:13px;font-weight:600}
+.scene-add-item small{color:var(--color-muted);font-size:12px;font-weight:400}
+.scene-add-item[aria-disabled=true]{cursor:not-allowed}
+.scene-add-item[aria-disabled=true] strong{color:var(--color-muted)}
+.scene-add-item[aria-disabled=true] small{white-space:normal}
+.scene-add-none,.scene-add-end{margin:0;padding:10px 6px 4px;color:var(--color-muted);font-size:13px}
+.scene-add-end{padding-top:12px;font-size:12px}
+.scene-add-foot{flex:none;margin:0;color:var(--color-muted);font-size:12px;line-height:1.35}
+@media(max-width:899px){
+  .scene-add-columns{grid-template-columns:minmax(0,1fr)}
+  .scene-add-new{margin:0;padding:0;border:0}
+  .scene-add-columns h3{display:none}
+  .scene-add-search input,.scene-add-window .seg button{height:44px;min-height:44px}
+  .scene-add-body>.float-title{padding-right:44px}
+}
+/* Quer gehaltenes Telefon: Damit Treffer zu sehen sind, rücken die Teile zusammen. */
+@media(max-height:499px){
+  .scene-add-body{gap:6px;padding:2px 12px 8px}
+  /* Die Titelzeile ist so hoch wie das ✕, damit es nicht ins Suchfeld ragt. */
+  .scene-add-window .scene-add-body>.float-title{line-height:44px}
+  .scene-add-window.float .float-close{top:1px}
+  .scene-add-foot{display:none}
+}

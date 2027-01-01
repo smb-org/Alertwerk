@@ -1,5 +1,6 @@
 /** Texte zu den Szenen. */
 import { OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, type OverlayInfo } from "../../shared/overlays";
+import { WIDGET_PLACE_LIMIT } from "../../shared/widgets";
 import { ApiError } from "../data/api";
 import { channelError, sceneMessages } from "../sections/channel-errors";
 import { widgetErrorText } from "../widgets/widget-texts";
@@ -155,3 +156,38 @@ export function saveRefusedText(error: ApiError, name: string | undefined, widge
   }
   return `„${name}“: ${sceneErrorText(error)} ${NOT_SAVED}`;
 }
+
+/* Das Fenster „Hinzufügen“. */
+export const ADD_LABEL = "Hinzufügen";
+export const EMPTY_SCENE_TEXT = "Hier liegt noch nichts. Mit „Hinzufügen“ holst du Widgets und Alerts in die Szene.";
+export const ADD_FOOT_TEXT = "Neues ist sofort angelegt und bleibt in seiner Bibliothek. In der Szene gilt alles erst mit „Speichern“.";
+export const NEW_WIDGETS_TEXT = "Neue Widgets legst du unter „Widgets“ an.";
+export const NEW_ALERTS_TEXT = "Neue Alerts legst du unter „Alerts“ an.";
+
+export const addTitle = (scene: string): string => `Zu ${scene} hinzufügen`;
+
+export const peekingText = "Du siehst den gespeicherten Stand.";
+export const lockedText = "Gesperrt, bis die Szene neu geladen ist.";
+export const notReadyText = "Noch nicht geladen.";
+export const widgetFullText = `Liegt schon in ${String(WIDGET_PLACE_LIMIT)} Szenen, mehr gehen nicht.`;
+
+/** „liegt in Gaming, IRL“ oder, ohne Szene, `nowhere`. */
+export const whereText = (keys: readonly string[], scenes: ReadonlyArray<Pick<OverlayInfo, "key" | "name">> | undefined,
+  nowhere: string): string => keys.length === 0 ? nowhere : `liegt ${sceneNamesText(keys, scenes ?? [])}`;
+
+export const topfiAwayText = (scene: string | undefined): string => `liegt in ${scene ?? "einer anderen Szene"} · zieht hierher um`;
+
+export const moreHereText = (count: number, scene: string): string =>
+  `${count === 1 ? "1 weiteres liegt" : `${String(count)} weitere liegen`} schon in ${scene}.`;
+
+/** Statt der Treffer. */
+export function addNoneText(filter: "all" | "widgets" | "alerts", query: string): string {
+  if (query.trim() !== "") return "Nichts gefunden.";
+  return filter === "all" ? "Alles liegt schon in dieser Szene." : `Jedes ${filter === "widgets" ? "Widget" : "Alert"} liegt schon in dieser Szene.`;
+}
+
+export const addCountText = (count: number): string => count === 0 ? "Nichts gefunden" : `${String(count)} Treffer`;
+
+/** Die Statuszeile nach dem Wählen. */
+export const addedText = (target: "topfi" | "other", name: string): string =>
+  target === "topfi" ? "Topfi zieht mit „Speichern“ hierher." : `„${name}“ kommt mit „Speichern“ dazu.`;

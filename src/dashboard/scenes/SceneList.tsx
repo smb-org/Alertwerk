@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { OverlayInfo } from "../../shared/overlays";
 import type { WidgetView } from "../../shared/widgets";
 import { addsToSelection } from "../editor/layer-actions";
@@ -13,7 +13,7 @@ import { alertInScene, scenesOfAlert, widgetInScene } from "./scene-places";
 import type { SceneSelection } from "./scene-selection";
 import { isContested } from "./scene-conflicts";
 import { isTakenOutElsewhere, rowChange, type ElementRef, type ItemRef } from "./scene-draft";
-import { CONTESTED_TEXT, inSceneText, rowChangeText } from "./scene-texts";
+import { CONTESTED_TEXT, EMPTY_SCENE_TEXT, inSceneText, rowChangeText } from "./scene-texts";
 import { selectOnKey } from "./SceneStage";
 import type { SceneEdits } from "./use-scene-draft";
 
@@ -44,14 +44,19 @@ interface SceneListProps {
   onAddAlert: (alert: EditorAlert) => void;
   onBringTopfi: () => void;
   onOpenTopfiSettings: () => void;
+  /** Der Knopf „Hinzufügen“ am Kopf. */
+  addAction: ReactNode;
+  /** Die Suche über der Liste. */
+  query: string;
+  onQuery: (query: string) => void;
 }
 
 /**
  * Was in der Szene liegt und was nicht. Das Auge schaltet nur im Entwurf; ein Klick auf die Zeile wählt aus.
  */
 export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selectedId, selection, picksSeveral, onTargets, edits,
-  onSelect, onToggle, onPicksSeveral, onOpen, onOpenWidget, onOpenSettings, onAddWidget, onAddAlert, onBringTopfi, onOpenTopfiSettings }: SceneListProps) {
-  const [query, setQuery] = useState("");
+  onSelect, onToggle, onPicksSeveral, onOpen, onOpenWidget, onOpenSettings, onAddWidget, onAddAlert, onBringTopfi, onOpenTopfiSettings,
+  addAction, query, onQuery }: SceneListProps) {
   const { isReady, isLocked, switchOn, putAlert, putWidget } = edits;
   const scrollRef = useRef<HTMLDivElement>(null);
   // Wer auf der Bühne wählt, sieht auch die Zeile. In einer Spalte rollte dafür die Seite.
@@ -113,13 +118,10 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
       onClick={(event) => { event.stopPropagation(); onOpenSettings(); }}>Einstellungen</button>;
 
   return <>
-    <div className="scene-list-head"><h2>In dieser Szene</h2>
-      {alerts.filter(isAlertHere).length > 1 && <button type="button" className="scene-pick-several" data-scene-several aria-pressed={picksSeveral}
-        title="Mehrere wählen (oder Umschalt-Klick)" onClick={() => onPicksSeveral(!picksSeveral)}>Mehrere wählen</button>}
-    </div>
+    <div className="scene-list-head"><h2>In dieser Szene</h2>{addAction}</div>
     <div className="scene-list-tools">
       <input type="search" aria-label="Platzierungen suchen" placeholder="Suchen" value={query}
-        onChange={(event) => setQuery(event.currentTarget.value)} />
+        onChange={(event) => onQuery(event.currentTarget.value)} />
     </div>
     <div className="scene-list-scroll" ref={scrollRef}>
       <p className="scene-legend"><span><EyeIcon isOpen />an in dieser Szene</span><span><EyeIcon isOpen={false} />aus</span></p>
@@ -151,7 +153,10 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
             followView(event, onOpenTopfiSettings);
           }}><EditIcon /></a>
         </div>}
-        {hereAlerts.length > 0 && <h3>Alerts</h3>}
+        {hereAlerts.length > 0 && <div className="scene-list-group"><h3>Alerts</h3>
+          {alerts.filter(isAlertHere).length > 1 && <button type="button" className="scene-pick-several" data-scene-several aria-pressed={picksSeveral}
+            title="Mehrere wählen (oder Umschalt-Klick)" onClick={() => onPicksSeveral(!picksSeveral)}>Mehrere wählen</button>}
+        </div>}
         {hereAlerts.map((alert) => {
           const { id, name } = alert;
           const isOn = onTargets.has(id);
@@ -173,7 +178,7 @@ export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selec
             <AlertOpen alert={alert} isLocked={isLocked} onOpen={onOpen} />
           </div>;
         })}
-        {isEmpty && <p className="scene-list-none">{query.trim() === "" ? "Hier liegt noch nichts." : "Nichts gefunden."}</p>}
+        {isEmpty && <p className="scene-list-none">{query.trim() === "" ? EMPTY_SCENE_TEXT : "Nichts gefunden."}</p>}
       </div>
       {/* Mit mehreren Szenen steht die Gruppe immer da: Dort sucht man, was hier fehlt. */}
       {(!isAwayEmpty || (query.trim() === "" && (scenes?.length ?? 1) > 1)) && <>
