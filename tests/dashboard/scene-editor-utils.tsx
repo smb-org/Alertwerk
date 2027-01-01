@@ -51,7 +51,7 @@ export const server = {
   gate: null as Promise<void> | null,
   refuse: null as ((call: Sent) => Response | null) | null,
   /** Beantwortet jeden Leseaufruf anders. */
-  misread: null as ((path: string) => Response | null) | null,
+  misread: null as ((path: string) => Response | Promise<Response> | null) | null,
   topfiSettingsOpened: 0, alertsOpened: 0, widgetsOpened: [] as number[]
 };
 
@@ -126,8 +126,13 @@ export function startServer(): void {
     if (method !== "GET") {
       const call = { method, path, body: JSON.parse(String(init.body)) as Record<string, unknown> };
       server.sent.push(call);
-      await server.gate;
-      return answerWrite(call);
+      const answer = Promise.resolve(server.gate).then(() => answerWrite(call));
+      const { signal } = init;
+      if (!signal) return answer;
+      // Wie `fetch`: Nach dem Abbruch kommt nichts mehr an, der Server arbeitet trotzdem weiter.
+      return Promise.race([answer, new Promise<never>((_, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      })]);
     }
     server.reads.push(path);
     const special = server.misread?.(path);

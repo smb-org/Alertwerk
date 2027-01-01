@@ -11,7 +11,7 @@ import { changesOf, problemsOf, withoutProblemsAt, type Problems, type WidgetFie
 export type WidgetDraft<Fields> = Fields & Pick<WidgetView, "id" | "record_id" | "revision" | "name" | "address_revision">;
 
 /** Ob etwas verloren ginge, wenn das Formular jetzt verschwindet, und ob es gerade gespeichert wird. */
-export interface WidgetInput { isDirty: boolean; isSaving: boolean }
+interface WidgetInput { isDirty: boolean; isSaving: boolean }
 export const noInput: WidgetInput = { isDirty: false, isSaving: false };
 
 /** Was das Formular jeder Art bekommt. Ohne `widget` hat es jemand gelöscht. */

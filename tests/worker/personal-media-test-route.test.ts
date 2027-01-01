@@ -23,6 +23,9 @@ interface ChannelRpc extends ChannelAlarmStub {
 }
 
 const testEnv = env as unknown as WorkerEnvironment;
+/* Lang und gleichförmig: Kurze IDs tauchen zufällig in den Ziehungswerten des Trace oder in `test-<uuid>` auf. */
+const PERSON_A = "71".repeat(8);
+const PERSON_B = "72".repeat(8);
 const stubs = new Set<ChannelAlarmStub>();
 const directory = () => env.DIRECTORY.getByName("directory") as unknown as DirectoryRpc;
 
@@ -63,8 +66,8 @@ async function setup() {
     return (await response.json() as { id: number }).id;
   };
   const table = { field: "twitch.user_id", op: "personal_media", value: { people: [
-    { user_id: "1001", login: "person_a", display_name: "Person_A", media_ids: [videos[0]] },
-    { user_id: "1002", login: "person_b", display_name: "Person_B", media_ids: videos }] } };
+    { user_id: PERSON_A, login: "person_a", display_name: "Person_A", media_ids: [videos[0]] },
+    { user_id: PERSON_B, login: "person_b", display_name: "Person_B", media_ids: videos }] } };
   /** Startet den Test und liefert die gespeicherte Zeile. */
   const test = async (body: Record<string, unknown>) => {
     const response = await post("/test", body);
@@ -82,17 +85,17 @@ describe("POST /test mit force_person_id", () => {
     const { addRule, table, videos, test } = await setup();
     const ruleId = await addRule([table]);
     for (const type of ["channel.subscribe", "channel.subscription.message"]) {
-      const { row, plan, payload, messageId } = await test({ type, force_rule_id: ruleId, force_person_id: "1002",
+      const { row, plan, payload, messageId } = await test({ type, force_rule_id: ruleId, force_person_id: PERSON_B,
         fields: { user_login: "person_b", user_name: "Person_B" } });
       expect(row).toMatchObject({ status: "queued", rule_id: ruleId, is_test: 1 });
       expect(messageId).toMatch(/^test-/u);
       expect(payload.user_id).toMatch(/^test-/u);
       expect(String(row.user_id)).toMatch(/^test-/u);
-      expect(plan.personal_media).toEqual({ user_id: "1002", media_ids: videos });
-      expect(JSON.parse(String(row.opts))).toMatchObject({ forcePersonId: "1002" });
-      expect(String(row.payload)).not.toContain("1002");
-      expect(String(row.trace)).not.toContain("1002");
-      expect(String(row.trace)).not.toContain("1001");
+      expect(plan.personal_media).toEqual({ user_id: PERSON_B, media_ids: videos });
+      expect(JSON.parse(String(row.opts))).toMatchObject({ forcePersonId: PERSON_B });
+      expect(String(row.payload)).not.toContain(PERSON_B);
+      expect(String(row.trace)).not.toContain(PERSON_B);
+      expect(String(row.trace)).not.toContain(PERSON_A);
     }
   });
 
@@ -107,17 +110,17 @@ describe("POST /test mit force_person_id", () => {
     const { addRule, table, videos, test } = await setup();
     const ruleId = await addRule([table], { include_gifts: true });
     const { row, plan, payload } = await test({ type: "channel.subscription.gift", force_rule_id: ruleId,
-      force_person_id: "1001" });
+      force_person_id: PERSON_A });
     expect(row).toMatchObject({ status: "queued", rule_id: ruleId });
     expect(payload.user_id).toMatch(/^test-/u);
-    expect(plan.personal_media).toEqual({ user_id: "1001", media_ids: [videos[0]] });
+    expect(plan.personal_media).toEqual({ user_id: PERSON_A, media_ids: [videos[0]] });
   });
 
   it("verlangt force_rule_id und die Form einer Twitch-ID", async () => {
     const { post, addRule, table } = await setup();
     const ruleId = await addRule([table]);
-    const bodies = [{ force_person_id: "1001" }, { force_person_id: "1001", force_alert_id: 1 },
-      ...[1001, "", "person_a", "1001 ", "1".repeat(26), null].map((value) =>
+    const bodies = [{ force_person_id: PERSON_A }, { force_person_id: PERSON_A, force_alert_id: 1 },
+      ...[Number(PERSON_A), "", "person_a", `${PERSON_A} `, "1".repeat(26), null].map((value) =>
         ({ force_rule_id: ruleId, force_person_id: value }))];
     for (const body of bodies) {
       const response = await post("/test", { type: "channel.subscribe", ...body });
@@ -131,7 +134,7 @@ describe("POST /test mit force_person_id", () => {
     const ruleId = await addRule([table]);
     const plainId = await addRule([]);
     for (const body of [{ force_rule_id: ruleId, force_person_id: "1003" },
-      { force_rule_id: plainId, force_person_id: "1001" }]) {
+      { force_rule_id: plainId, force_person_id: PERSON_A }]) {
       const response = await post("/test", { type: "channel.subscribe", ...body });
       expect(response.status).toBe(400);
       expect(await response.json()).toMatchObject({ error: "validation_failed",
@@ -145,9 +148,9 @@ describe("POST /test mit force_person_id", () => {
     const event = fixtureFor("channel.subscribe", { broadcasterId: channelId, actorId: "test-fixture" });
     const ingest = (opts: Record<string, unknown>) =>
       channel.ingest("channel.subscribe", "1", "test-fixture-person", Date.now(), event, opts);
-    expect(await ingest({ isTest: true, forcePersonId: "1001" })).toBe("invalid_input");
-    expect(await ingest({ forceRuleId: ruleId, forcePersonId: "1001" })).toBe("invalid_input");
-    expect(await ingest({ isTest: true, forceRuleId: ruleId, forcePersonId: 1001 })).toBe("invalid_input");
+    expect(await ingest({ isTest: true, forcePersonId: PERSON_A })).toBe("invalid_input");
+    expect(await ingest({ forceRuleId: ruleId, forcePersonId: PERSON_A })).toBe("invalid_input");
+    expect(await ingest({ isTest: true, forceRuleId: ruleId, forcePersonId: Number(PERSON_A) })).toBe("invalid_input");
     expect(await ingest({ isTest: true, forceRuleId: ruleId, forcePersonId: "person_a" })).toBe("invalid_input");
     expect(await ingest({ isTest: true, forceRuleId: ruleId, forcePersonId: "1003" })).toBe("force_person_mismatch");
     expect(await channel.eventByMessageIdForTest("test-fixture-person")).toBeNull();

@@ -54,7 +54,7 @@
 .lv-scene select{flex:1;box-sizing:border-box;width:auto;min-width:0;height:36px;min-height:36px;text-overflow:ellipsis}
 .lv-scene>span{min-width:0;color:var(--color-muted);text-align:right}
 
-.lv-desk{display:flex;flex:1;flex-direction:column;gap:6px;min-height:0}
+.lv-desk{display:flex;flex:1;flex-direction:column;gap:6px;min-height:0;container:lv-desk / inline-size}
 .lv-desk>h2{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .lv-root .lv-pads{display:grid;flex:1;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:minmax(44px,1fr);column-gap:8px;max-height:312px}
 .lv-pads li{display:flex;align-items:center;gap:2px;border-bottom:1px solid var(--color-line)}
@@ -65,11 +65,16 @@
 /* Tastenhinweise nur, wo es Maus und Tastatur gibt. */
 .lv-keys,.lv-pad kbd{display:none}
 @media(hover:hover) and (pointer:fine){.lv-keys,.lv-pad kbd{display:inline}}
+/* Schmales Pult: Die Namen der Tests brechen nur zwischen Wörtern. */
+@container lv-desk (max-width:600px){.lv-pad{gap:6px}}
+@container lv-desk (max-width:360px){.lv-pad kbd{display:none}}
 /* Hohe Fenster: Die freie Höhe bekommen Testpult und Strom, nicht die Bühne. */
 @media(min-height:801px) and (min-width:1100px){
   .lv-grid{grid-template-columns:minmax(0,clamp(520px,(var(--lv-height) - 340px) * 16 / 9,50%)) minmax(320px,1fr)}
   .lv-pad{gap:12px;font-size:16px}
   .lv-pad>.icon{width:26px;height:26px}
+  /* Dreispaltig passen die großen Wörter nicht in ein schmales Pult; die Höhe für zwei Spalten ist da. */
+  @container lv-desk (max-width:759px){.lv-root .lv-pads{grid-template-columns:repeat(2,minmax(0,1fr))}}
 }
 .lv-send{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:4px}
 .lv-send select{flex:1;min-width:140px}

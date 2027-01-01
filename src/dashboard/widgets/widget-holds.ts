@@ -4,7 +4,7 @@
  */
 import { useSyncExternalStore } from "react";
 
-export interface WidgetHolds {
+interface WidgetHolds {
   /** `record_id` des Widgets, dessen Formular unter „Widgets“ Eingaben hat oder speichert. */
   form: string | null;
   /** Die Szene, deren Entwurf Inhalt hält, und die `record_id` ihrer Widgets, auch der darin entfernten. */

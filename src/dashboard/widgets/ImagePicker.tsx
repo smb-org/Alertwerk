@@ -5,7 +5,7 @@ import type { EditorMedia } from "../editor/preview";
 import { ignoreHeldEnter } from "../scenes/once-clicked";
 import { registerBackStop } from "../shell/back-stop";
 import { CloseButton } from "../shell/close-details";
-import { markMore, useFollowViewport, useIsNarrow, wrapTab } from "../shell/float-window";
+import { markMore, useFollowViewport, useIsNarrow, useMarkMore, wrapTab } from "../shell/float-window";
 import { Icon } from "../shell/icons";
 import { hashOf } from "../shell/views";
 import { foundImages, imagesOf, NARROW_BELOW, placeImageWindow, SEARCH_FROM } from "./image-picker";
@@ -109,7 +109,7 @@ function ImageWindow({ media, isLoaded, isError, value, anchor, onPick, onClose,
     Object.assign(node.style, { left: `${String(left)}px`, top: `${String(top)}px`, width: `${String(width)}px`,
       height: `${String(height)}px` });
   });
-  useLayoutEffect(() => { markMore(dialog.current!.querySelector<HTMLElement>(".image-list")!); });
+  useMarkMore(dialog, ".image-list");
 
   const options = (): HTMLButtonElement[] => [...dialog.current!.querySelectorAll<HTMLButtonElement>('[role="option"]')];
   useEffect(() => {

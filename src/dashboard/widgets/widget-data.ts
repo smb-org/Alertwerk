@@ -14,16 +14,16 @@ const staleCodes = new Set(["widget_not_found", "chat_unavailable", "widget_kind
   "widget_not_placed", "overlay_not_found"]);
 
 /** Womit ein Schreibweg prüft, dass er den Stand trifft, von dem er ausging. */
-export interface WidgetIdentity {
+interface WidgetIdentity {
   id: number;
   expected_revision: number;
   expected_record_id: string;
 }
 
-export type WidgetSave = WidgetIdentity & { name?: string; settings?: Record<string, unknown>; address?: string };
+type WidgetSave = WidgetIdentity & { name?: string; settings?: Record<string, unknown>; address?: string };
 
 /** Was Einblenden und Ausblenden schalten, in allen Szenen, in denen das Widget liegt. */
-export interface WidgetSwitchTarget {
+interface WidgetSwitchTarget {
   widget: Pick<WidgetView, "id" | "record_id">;
 }
 
@@ -32,7 +32,7 @@ const channelApi = (channelId: string): string => `/api/c/${encodeURIComponent(c
 export const readWidgets = async (channelId: string, signal?: AbortSignal): Promise<WidgetView[]> =>
   (await request<{ widgets?: WidgetView[] }>(`${channelApi(channelId)}/widgets`, { signal })).widgets ?? [];
 
-export const widgetsQueryOptions = (channelId: string) => ({
+const widgetsQueryOptions = (channelId: string) => ({
   queryKey: keys.widgets(channelId),
   queryFn: ({ signal }: { signal: AbortSignal }) => readWidgets(channelId, signal),
   staleTime: 0
@@ -51,7 +51,7 @@ export function useWidgets(channelId: string, { enabled = true, poll = false }: 
  * Den gespeicherten Stand übernehmen, falls das Nachladen scheiterte oder die Abfrage ruht: Ein offener Entwurf der Seite
  * „Widgets“ gälte sonst weiter als ungespeichert.
  */
-export function adoptSavedWidget(queryClient: QueryClient, channelId: string, saved: WidgetView): void {
+function adoptSavedWidget(queryClient: QueryClient, channelId: string, saved: WidgetView): void {
   queryClient.setQueryData<WidgetView[]>(keys.widgets(channelId), (current) => current?.map((item) =>
     item.record_id === saved.record_id && item.revision < saved.revision ? saved : item));
 }
@@ -69,9 +69,9 @@ export function useWidgetWrites(channelId: string, { onCreateError }: {
   const api = channelApi(channelId);
   const shared = { channelId, resource: "widgets", errorText: (error: unknown) => widgetErrorText(error) };
 
-  async function send<T>(path: string, method: string, body: unknown): Promise<T> {
+  async function send<T>(path: string, method: string, body: unknown, signal?: AbortSignal): Promise<T> {
     try {
-      return await request<T>(`${api}/widgets${path}`, { method, body });
+      return await request<T>(`${api}/widgets${path}`, { method, body, signal });
     } catch (error) {
       if (error instanceof ApiError && staleCodes.has(error.code)) {
         void queryClient.invalidateQueries({ queryKey: keys.widgets(channelId) });
@@ -80,8 +80,11 @@ export function useWidgetWrites(channelId: string, { onCreateError }: {
     }
   }
 
-  /** `onSend` kommt unmittelbar vor dem Anlegen: Was vorher scheitert, hat sicher nichts angelegt. */
-  const createWidget = useWrite<{ kind: string; onSend?: () => void }, WidgetView>({
+  /**
+   * `onSend` kommt unmittelbar vor dem Anlegen: Was vorher scheitert, hat sicher nichts angelegt. Mit `answerWithin`
+   * bricht das Anlegen nach so vielen Millisekunden ohne Antwort ab; eine spätere kommt nicht mehr an.
+   */
+  const createWidget = useWrite<{ kind: string; onSend?: () => void; answerWithin?: number }, WidgetView>({
     ...shared,
     onError: onCreateError,
     errorText: (error, { kind }) => widgetErrorText(error, kind),
@@ -89,10 +92,17 @@ export function useWidgetWrites(channelId: string, { onCreateError }: {
     // Scheitert das Nachladen, fehlte das neue Widget sonst auf der Seite.
     onSaved: (created) => queryClient.setQueryData<WidgetView[]>(keys.widgets(channelId), (current) =>
       current?.some(({ id }) => id === created.id) === false ? [...current, created] : current),
-    fn: async ({ kind, onSend }) => {
-      const names = new Set((await readWidgets(channelId)).map(({ name }) => name));
-      onSend?.();
-      return send("", "POST", { kind, name: freeName(widgetKindInfo(kind)?.label ?? kind, names) });
+    fn: async ({ kind, onSend, answerWithin }) => {
+      const deadline = new AbortController();
+      // Kein `AbortSignal.timeout`, damit Fake-Timer greifen.
+      const timer = answerWithin === undefined ? undefined : setTimeout(() => deadline.abort(), answerWithin);
+      try {
+        const names = new Set((await readWidgets(channelId, deadline.signal)).map(({ name }) => name));
+        onSend?.();
+        return await send("", "POST", { kind, name: freeName(widgetKindInfo(kind)?.label ?? kind, names) }, deadline.signal);
+      } finally {
+        clearTimeout(timer);
+      }
     }
   });
   const saveWidget = useWrite<WidgetSave, WidgetView>({

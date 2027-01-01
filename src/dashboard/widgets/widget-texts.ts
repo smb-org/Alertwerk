@@ -50,7 +50,7 @@ export const addressSavedText = "Gespeichert. Blende das Widget einmal ein und s
 export const overlayDeniedText = "Seitenberechtigungen der Browserquelle zu hoch. Wähle in OBS „Lesezugriff auf OBS-Statusinformation“. "
   + "Steht das schon da, lade die Quelle neu; hilft das nicht, aktualisiere OBS.";
 
-export interface ChatStateText {
+interface ChatStateText {
   text: string;
   action: "retry" | null;
   /** Sperrt nur das Einblenden. Ausblenden geht in jedem Zustand. */

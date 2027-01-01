@@ -84,6 +84,7 @@ widget_live  widget_id PRIMARY KEY, shown_at, hide_at, saved_at, data (JSON oder
 
 - **Widget und Platz sind getrennt (N).** `overlay` nennt die Szene ([szenen.md](szenen.md)); je Szene, in der das Widget liegt, gibt es eine Zeile. Ein neues hat keine und liegt nirgends. `x`, `y`, `sw` sind Prozentwerte wie bei `frame`. Die eigenen Maße liefert die Art, eine Stapelfolge gibt es nicht: Widgets liegen in der Reihenfolge ihrer `id`.
 - **Es gibt einen Namen.** Er steht im Dashboard und, wo die Art einen Titel zeigt, auch im Overlay.
+- **Der Inhalt gehört dem Widget, nicht dem Platz.** Name, Einstellungen und Adresse gelten in allen Szenen, ob sie unter „Widgets“ oder im Szenen-Editor geändert werden. Aus dem Szenen-Editor geht er mit dem Speichern der Szene, verglichen über den Fingerabdruck des gesehenen Inhalts (`content_print`), eine Adresse über ihre Revision ([alertwerk-spec.md](alertwerk-spec.md), `PUT /overlays/:key/content`).
 - **Eingeblendet ist ein Widget genau dann, wenn es eine Zeile in `widget_live` hat.** `data` trägt den Laufzeitstand der Art. Ausblenden ist ein `DELETE`: Sichtbarkeit und Laufzeitstand verschwinden zusammen, ein Zwischenzustand ist nicht möglich.
 - `hide_at` ist immer gesetzt: das eingestellte automatische Aus, sonst die Sicherheitsgrenze der Art (6.4). Text und Bild hat keine praktische Grenze, `hide_at` liegt zehn Jahre voraus: Ein Banner soll nicht mitten im Stream verschwinden, und ein Zeitplan gilt auch am nächsten Tag. Weil `setTimeout` jenseits von 2^31−1 ms sofort feuert, wartet der Zeitgeber der Overlay-Seite höchstens eine Stunde und rechnet dann neu.
 - Höchstens 20 Widgets je Kanal, je Art höchstens `max`: Hot Words 1, Text und Bild 10.
@@ -183,10 +184,10 @@ Unter `/api/c/:id`, alle für `owner`, `manager` und `admin` wie Alerts. Wer im 
 ### 5.8 Oberfläche (F)
 
 - **Siebter Ort „Widgets“** zwischen „Alerts“ und „Material“. `DESIGN.md` nennt heute sechs Orte und wird nachgezogen.
-- **Szene** (`#alerts/szene`): Widgets erscheinen in der Seitenspalte neben Alerts und Topfi, mit Ziehen und Zahlenfeldern für X, Y und Breite. Auf der Bühne stehen sie mit den Beispieldaten ihrer Art, gezeichnet von derselben Funktion wie im Overlay.
+- **Szenen-Editor** (`#szenen/<key>`): Widgets stehen in der Liste neben Topfi und Alerts, mit Ziehen und Zahlenfeldern für X, Y und Breite. Auf der Bühne stehen sie mit den Beispieldaten ihrer Art, gezeichnet von derselben Funktion wie im Overlay. Rechts stellt man den Inhalt des gewählten Widgets ein, mit denselben Feldern wie unter „Widgets“; „Hinzufügen“ legt dort auch neue an ([DESIGN.md](../../DESIGN.md)).
 - **Pult:** Zeile „Widgets“ mit einem Schalter je Widget und seinem Zustand in Worten. Einblenden wirkt sofort in den Stream und geht deshalb durch die Live-Rückfrage, Ausblenden nicht. Ein Zustand `chat`, der das Einblenden sperrt, sperrt nie das Ausblenden. Vor dem Einblenden sieht das Dashboard nach, ob das Widget schon läuft, und startet eine laufende Runde nicht neu; die Route `show` beginnt weiter immer neu.
 - **Probe im echten Overlay:** Einen eigenen Probemodus mit Beispieldaten gibt es nicht. Wer den Platz in OBS sehen will, blendet ein: Die leere Fläche mit Name und Hinweiszeile steht sofort (6.8).
-- **Gespeichert** wird über die Speicherleiste, die Karte hat keinen eigenen Knopf dafür.
+- **Gespeichert** wird über die Speicherleiste, die Karte hat keinen eigenen Knopf dafür. Im Szenen-Editor gehört geänderter Inhalt zum Entwurf der Szene.
 - **Mehrere Widgets** stehen als Liste neben dem gewählten; die Skizze zeigt das Formular von Hot Words ([DESIGN.md](../../DESIGN.md)).
 
 ```

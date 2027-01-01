@@ -6,7 +6,7 @@ import { defaultWebPageSettings } from "../../src/shared/web-page";
 import type { WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { expectFocusVisible, layoutOf } from "./layout";
-import { openScene } from "./navigation";
+import { openScene, openView } from "./navigation";
 import { placeWidget, showWidget } from "./scene-content";
 import { saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
@@ -375,4 +375,110 @@ test("Hinweise zum Inhalt passen in die Spalte: nebenan geändert, gesperrt, ent
   await shot(page, "1519-gesperrt");
   await contentOf(page).getByRole("button", { name: "Zu „Widgets“" }).click();
   await expect(panel.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(`${MARK} Halb`);
+});
+
+const contentSaved = async (page: Page, widget: WidgetView): Promise<unknown> =>
+  (await widgetsOf(page)).find(({ record_id }) => record_id === widget.record_id)!.settings;
+
+test("geänderter Inhalt, über „Speichern“ im Dialog beim Verlassen, steht danach unter „Widgets“", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  const banner = await add(page, "text_image", "Banner", textImage([entry("Alter Text")]));
+  await placeWidget(page, "main", banner.id, { x: 5, y: 5, sw: 25 });
+  await page.reload();
+  await openScene(page);
+  await waitForPlacements(page);
+  await rowOf(page, banner).click();
+  await contentOf(page).getByRole("textbox", { name: "Text", exact: true }).fill("Beim Verlassen gesichert");
+  await openView(page, "widgets");
+  const ask = page.locator("[data-leave-ask]");
+  await expect(ask).toContainText("ungespeicherte Änderungen");
+  await ask.getByRole("button", { name: "Speichern" }).click();
+  const panel = page.locator('[data-panel="widgets"]');
+  await expect(panel).toBeVisible();
+  await expect.poll(() => contentSaved(page, banner)).toMatchObject({ items: [{ text: "Beim Verlassen gesichert" }] });
+  await panel.getByRole("button", { name: new RegExp(banner.name, "u") }).first().click();
+  const field = panel.getByRole("textbox", { name: "Text", exact: true });
+  await expect(field).toHaveValue("Beim Verlassen gesichert");
+  // Nichts hält das Formular mehr gesperrt.
+  await expect(field).toBeEditable();
+});
+
+test("„Testen“ offen neben den Feldern eines Widgets: das erste Feld bleibt erreichbar", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  const banner = await add(page, "text_image", "Banner", textImage([entry("Alter Text")]));
+  const words = await add(page, "hot_words", "Wörter", defaultHotWordsSettings());
+  await placeWidget(page, "main", banner.id, { x: 5, y: 5, sw: 25 });
+  await placeWidget(page, "main", words.id, { x: 50, y: 50, sw: 25 });
+  await showWidget(page, "main", banner.id, true);
+  await showWidget(page, "main", words.id, true);
+  await page.reload();
+  await openScene(page);
+  await waitForPlacements(page);
+  await page.locator("[data-scene-test-open]").click();
+  await expect(page.locator("[data-scene-test-window]")).toBeVisible();
+  for (const widget of [banner, words]) {
+    await page.locator(`[data-scene-stage] [data-scene-id="widget:${String(widget.id)}"]`).dblclick();
+    const field = widget.kind === "hot_words" ? contentOf(page).getByRole("textbox", { name: "Name, auch im Overlay" })
+      : contentOf(page).getByRole("textbox", { name: "Text", exact: true });
+    await expect(field).toBeFocused();
+    // Nichts liegt darüber.
+    expect(await field.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    })).toBe(true);
+  }
+});
+
+test("neu angelegt und verworfen: Es steht unter „Vorhandenes“", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  const before = await widgetsOf(page);
+  await openScene(page);
+  await waitForPlacements(page);
+  const addButton = page.locator("[data-scene-list] [data-scene-add]");
+  await addButton.click();
+  await page.getByRole("dialog").locator('[data-add-kind="text_image"]').click();
+  await expect(contentOf(page).locator("[data-widget-name]")).toBeFocused();
+  const created = (await widgetsOf(page)).find(({ record_id }) => before.every((old) => old.record_id !== record_id))!;
+  try {
+    await page.locator("[data-page-discard]").click();
+    await expect(rowOf(page, created)).toHaveCount(0);
+    await addButton.click();
+    await page.getByRole("dialog").locator(`[data-add-target="widget:${String(created.id)}"]`).click();
+    await expect(rowOf(page, created)).toBeFocused();
+    await saveScene(page);
+    expect((await widgetsOf(page)).find(({ id }) => id === created.id)!.places.map(({ overlay }) => overlay)).toEqual(["main"]);
+  } finally {
+    // Sein Name beginnt nicht mit der Marke dieser Datei.
+    const left = (await widgetsOf(page)).find(({ record_id }) => record_id === created.record_id);
+    if (left) await api(page, "DELETE", `/widgets/${String(left.id)}`, expected(left));
+  }
+});
+
+test("„Zurück“ im Browser während des Anlegens: Fenster und Szene bleiben, danach liegt es im Entwurf", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openScene(page);
+  await waitForPlacements(page);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/c/4567/widgets", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await held;
+    // Nichts wird angelegt: Die Antwort ist erfunden.
+    await route.fulfill({ status: 201, json: { id: 7001, record_id: "dazu-zurueck", revision: 1, kind: "web_page",
+      name: `${MARK} Zurück`, settings: defaultWebPageSettings(), place: { x: 5, y: 5, sw: 25 }, places: [], shown_in: [],
+      live: null, chat: "ok", overlay_outdated: false, overlay_denied: false, content_print: "abdruck",
+      address_host: null, address_revision: null } });
+  });
+  const address = page.url();
+  await page.locator("[data-scene-list] [data-scene-add]").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator('[data-add-kind="web_page"]').click();
+  await expect(dialog).toContainText("Wird angelegt");
+  await page.goBack();
+  await expect.poll(() => page.url()).toBe(address);
+  await expect(dialog).toBeVisible();
+  release();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.scene-list-row[data-target-id="widget:7001"]')).toBeVisible();
+  await expect(contentOf(page).locator("[data-widget-name]")).toBeFocused();
 });

@@ -184,6 +184,45 @@ describe("Ausgang unklar", () => {
   });
 });
 
+describe("Keine Antwort", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  it("gilt nach 15 Sekunden als unklar, und eine späte Antwort legt nichts mehr in den Entwurf", async () => {
+    await open();
+    const release = holdWrites();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(kind("text_image"));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    await pass(14_000);
+    expect(problem()).toBeNull();
+    expect(kind("text_image")).toHaveAttribute("aria-disabled", "true");
+    await pass(1_500);
+    await waitFor(() => expect(problem()).toHaveTextContent(UNCLEAR));
+    expect(kind("text_image")).not.toHaveAttribute("aria-disabled");
+
+    await release();
+    expect(server.widgets).toHaveLength(1);
+    expect(dialog()).not.toBeNull();
+    expect(nameField()).toBeNull();
+    expect(document.querySelector(".scene-list-row[data-target-id^=\"widget:\"]")).toBeNull();
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("gibt das Fenster auch frei, wenn das Neuladen ebenso ohne Antwort bleibt", async () => {
+    await open();
+    holdWrites();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(kind("text_image"));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    server.misread = (path) => path === "/widgets" ? new Promise<Response>(() => undefined) : null;
+    await pass(15_000);
+    await pass(3_000);
+    await waitFor(() => expect(problem()).toHaveTextContent(UNCLEAR));
+    expect(kind("text_image")).not.toHaveAttribute("aria-disabled");
+  });
+});
+
 describe("Abgelehnt", () => {
   it.each([["widget_limit", "text_image", `Mehr als ${String(WIDGET_LIMIT)} Widgets gehen nicht.`],
     ["widget_kind_taken", "hot_words", "Hot Words gibt es in diesem Kanal schon."],

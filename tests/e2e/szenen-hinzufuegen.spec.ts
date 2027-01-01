@@ -151,6 +151,19 @@ for (const [width, height] of [[1519, 739], [1100, 739]] as const) {
   });
 }
 
+/** Nach zwei Bildern, ohne zu warten: Ein späterer Abruf zeichnet neu und trüge die Marke nach. */
+const hasMore = (page: Page, list: string): Promise<boolean> => page.evaluate((list) => new Promise<boolean>((done) => {
+  requestAnimationFrame(() => requestAnimationFrame(() => done(document.querySelector(list)!.parentElement!.hasAttribute("data-more"))));
+}), list);
+
+test("a freshly opened window says at once that more entries follow below", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openFilled(page, { missing: many });
+  await addButton(page).click();
+  await expect(search(page)).toBeFocused();
+  expect(await hasMore(page, ".scene-add-have .scene-add-list")).toBe(true);
+});
+
 test("keyboard, browser back and a click beside the window: focus ends up where it belongs", async ({ page }) => {
   await page.setViewportSize({ width: 1519, height: 739 });
   await openFilled(page);
@@ -539,6 +552,51 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
     await shot(page, `neu-${size}-unklar`);
   });
 }
+
+test("with keys alone: a new widget gets its entry, its place and is saved", async ({ page }) => {
+  test.slow();
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openReal(page);
+  const before = await widgetsOf(page);
+  const isNew = ({ record_id }: WidgetView) => before.every((old) => old.record_id !== record_id);
+  try {
+    await page.locator('[data-panel="scene"] .scene-back').focus();
+    await tabTo(page, addButton(page));
+    await press(page, "Enter");
+    await expect(search(page)).toBeFocused();
+    await tabTo(page, kindEntry(page, "text_image"));
+    await press(page, "Enter");
+    const content = page.locator("[data-scene-content]");
+    await expect(content.locator("[data-widget-name]")).toBeFocused();
+    const created = (await widgetsOf(page)).find(isNew)!;
+
+    // Eintrag und Text.
+    await tabTo(page, content.getByRole("button", { name: "Neuer Eintrag" }), "Shift+Tab");
+    await press(page, "Enter");
+    const text = content.getByRole("textbox", { name: "Text", exact: true });
+    if (!await text.evaluate((element) => element === document.activeElement)) await tabTo(page, text);
+    await page.keyboard.type("Nur mit Tasten");
+
+    // Platzieren.
+    const framed = page.locator(`[data-scene-stage] [data-scene-id="widget:${String(created.id)}"]`);
+    await tabTo(page, framed, "Shift+Tab");
+    await press(page, "Enter");
+    const left = () => framed.evaluate((element) => (element as HTMLElement).style.left);
+    const from = await left();
+    await press(page, "Shift+ArrowRight");
+    await expect.poll(left).not.toBe(from);
+    await expect(framed).toBeFocused();
+
+    await tabTo(page, page.locator("[data-page-save]"), "Shift+Tab");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-page-save]")).toBeHidden();
+    await expect.poll(async () => (await focused(page)).region).not.toBe("body");
+    const saved = (await widgetsOf(page)).find(isNew)!;
+    expect(saved.places.map(({ overlay }) => overlay)).toEqual(["main"]);
+    expect(saved.shown_in).toEqual(["main"]);
+    expect(saved.settings).toMatchObject({ items: [{ text: "Nur mit Tasten" }] });
+  } finally { await removeNew(page, before); }
+});
 
 test("at 1100 x 739 the window shows every kind", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 739 });

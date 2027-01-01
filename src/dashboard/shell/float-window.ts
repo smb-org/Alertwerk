@@ -24,6 +24,21 @@ export function useFollowViewport(place: () => void): void {
   });
 }
 
+/**
+ * Hält an den rollenden Listen eines Fensters die Marke aus `markMore` aktuell: nach jedem Zeichnen und, wenn sich ihre
+ * Maße ändern. Ein Dialog, der erst danach aufgeht, hat beim Zeichnen noch keine.
+ */
+export function useMarkMore(window_: { current: HTMLElement | null }, lists: string): void {
+  useLayoutEffect(() => {
+    const found = [...window_.current!.querySelectorAll<HTMLElement>(lists)];
+    for (const list of found) markMore(list);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => { for (const list of found) markMore(list); });
+    for (const list of found) observer.observe(list);
+    return () => observer.disconnect();
+  });
+}
+
 /** Sagt einer rollenden Liste in `.more-below` (float.css), ob unter dem Sichtbaren noch etwas steht. */
 export function markMore(list: HTMLElement): void {
   list.parentElement!.toggleAttribute("data-more", list.scrollHeight - list.scrollTop - list.clientHeight > 6);

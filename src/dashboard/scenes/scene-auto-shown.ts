@@ -8,7 +8,7 @@ import { widgetInScene } from "./scene-places";
 import { autoOffText, autoOnText } from "./scene-texts";
 
 /** Je `record_id` eines hinzugefügten Widgets, dessen Auge niemand angefasst hat: ob es mit dem Entwurf an ist. */
-export type AutoStates = Readonly<Record<string, { name: string; isOn: boolean; reason: string | null }>>;
+type AutoStates = Readonly<Record<string, { name: string; isOn: boolean; reason: string | null }>>;
 
 /** `widgets` mit dem Entwurf darüber. */
 export function autoStates({ scene, widgets: entries }: SceneDraft, widgets: readonly WidgetView[]): AutoStates {

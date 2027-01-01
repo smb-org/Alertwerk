@@ -2,7 +2,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { registerBackStop } from "../shell/back-stop";
 import { CloseButton } from "../shell/close-details";
-import { markMore, useFollowViewport, useIsNarrow, wrapTab } from "../shell/float-window";
+import { markMore, useFollowViewport, useIsNarrow, useMarkMore, wrapTab } from "../shell/float-window";
 import { Icon } from "../shell/icons";
 import type { WidgetKind } from "../../shared/widgets";
 import { ignoreHeldEnter, onceClicked } from "./once-clicked";
@@ -83,7 +83,7 @@ export function SceneAddDialog({ sceneName, start, stock, pending, problem, anch
     if (!dialog.current!.contains(document.activeElement)) search.current!.focus({ preventScroll: true });
   }, [stock]);
 
-  useLayoutEffect(() => { for (const list of dialog.current!.querySelectorAll<HTMLElement>(".scene-add-list")) markMore(list); });
+  useMarkMore(dialog, ".scene-add-list");
 
   const items = (): HTMLButtonElement[] => [...dialog.current!.querySelectorAll<HTMLButtonElement>("[data-item]")]
     .filter((item) => item.closest("[hidden]") === null);

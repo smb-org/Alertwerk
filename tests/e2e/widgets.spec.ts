@@ -283,7 +283,8 @@ for (const [width, height] of [[1519, 739], [390, 844], [844, 390]] as const) {
     expect(await window_.locator(".image-window-body").evaluate((body) => body.scrollHeight <= body.clientHeight)).toBe(true);
     const list = window_.locator(".image-list");
     expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(88);
-    await expect(window_.locator(".image-list-scroll[data-more]")).toHaveCount(rolls ? 1 : 0);
+    // Gleich nach dem Öffnen, ohne zu warten: Ein späteres Zeichnen trüge die Marke nach.
+    expect(await window_.locator(".image-list-scroll").getAttribute("data-more")).toBe(rolls ? "" : null);
     await expect(window_.getByRole("link", { name: "Material" })).toBeInViewport({ ratio: 1 });
     if (width < 900) {
       for (const target of [search, window_.getByRole("button", { name: "Schließen" }), ...await window_.getByRole("option").all()]) {
