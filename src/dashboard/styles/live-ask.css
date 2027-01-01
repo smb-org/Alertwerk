@@ -23,3 +23,11 @@ dialog header p.live-hint, dialog p.live-hint { margin: 8px 0 0; color: var(--co
 /* Im Löschdialog steht der Hinweis schon beim Prüfen: sein Platz bleibt, wie kurz die Antwort auch ausfällt. */
 .alert-delete header p.live-hint { min-height: 36px; }
 @media (max-width: 480px) { .alert-delete header p.live-hint { min-height: 54px; } }
+
+/* Verlassen mit Ungespeichertem: „Abbrechen“ steht links für sich. */
+.leave-ask h2{margin-bottom:8px;line-height:1.35;overflow-wrap:anywhere}
+.leave-ask p{margin:0;color:var(--color-muted);overflow-wrap:anywhere}
+.leave-ask .leave-ask-reason{margin-top:8px;color:var(--color-signal)}
+.leave-ask footer [data-leave-cancel]{margin-right:auto}
+.leave-ask footer [aria-disabled=true]{opacity:.5;cursor:default}
+@media(max-width:420px){.leave-ask footer{gap:8px}.leave-ask footer button{padding:0 12px}}

@@ -1,5 +1,5 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { act, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import { useSceneWrites } from "../../src/dashboard/scenes/scene-data";
@@ -7,7 +7,8 @@ import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import type { SceneContent } from "../../src/shared/overlays";
 import type { AlertDocument } from "../../src/shared/types";
 import { alertWith, contents, discard, drag, holdQuestion, irl, isOpen, openScene, pointer, reopened, row, save, saveButton, saveState, scene, server, startServer,
-  target, type, widget } from "./scene-editor-utils";
+  target, type, widget, inValues, removeAt } from "./scene-editor-utils";
+import { formatField, pickFormat } from "./scene-test-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
   (await import("./live-ask-mock")).mockLiveAsk(await importOriginal()));
@@ -21,6 +22,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const eye = (id: string) => row(id)!.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
 const isOn = (id: string) => eye(id).getAttribute("aria-pressed") === "true";
 const button = (name: string) => screen.getByRole("button", { name });
+const keepMine = () => fireEvent.click(button("Meine Werte behalten"));
 const settle = () => act(() => new Promise((done) => setTimeout(done, 30)));
 const readCount = () => server.reads.length;
 /** Hält jeden Schreibaufruf auf; liefert, was ihn freigibt. */
@@ -42,7 +44,7 @@ describe("Sammeln", () => {
     fireEvent.keyDown(target("41")!, { key: "ArrowDown" });
     fireEvent.keyDown(target("41")!, { key: "ArrowDown", shiftKey: true });
     await type("topfi", "Topfi Breite %", "25");
-    fireEvent.click(button("9:16"));
+    pickFormat("9:16");
     await settle();
     expect(server.sent).toEqual([]);
     expect(saveState()).toBe("Ungespeichert: Gaming");
@@ -108,15 +110,14 @@ describe("Sammeln", () => {
     fireEvent.click(eye("41"));
     fireEvent.click(eye("widget:7"));
     drag("topfi", [50, 0]);
-    fireEvent.click(button("9:16"));
-    fireEvent.click(row("widget:7")!);
-    fireEvent.click(button("Herausnehmen: Wortliste"));
-    expect(row("widget:7")).toBeNull();
+    pickFormat("9:16");
+    fireEvent.click(removeAt("widget:7"));
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, wird entfernt");
     discard();
     clean();
     expect([isOn("41"), isOn("widget:7")]).toEqual([true, true]);
     expect(target("topfi")).toHaveStyle({ left: "60%" });
-    expect(button("16:9")).toHaveAttribute("aria-pressed", "true");
+    expect(formatField()).toHaveValue("16:9");
     expect(status()).not.toHaveTextContent("OBS");
     await settle();
     expect(server.sent).toEqual([]);
@@ -147,12 +148,15 @@ describe("Während des Speicherns", () => {
     fireEvent.click(eye("widget:7"));
     drag("41", [50, 0]);
     fireEvent.keyDown(target("41")!, { key: "ArrowRight" });
+    fireEvent.click(row("41")!);
     expect(screen.getByLabelText("Raid X %")).toBeDisabled();
-    expect(button("9:16")).toBeDisabled();
-    expect(document.querySelector("[data-page-discard]")).toBeDisabled();
-    fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
+    fireEvent.click(screen.getByRole("button", { name: "Im Alert-Editor bearbeiten" }));
     expect(server.alertsOpened).toBe(0);
+    fireEvent.keyDown(row("41")!, { key: "Escape" });
+    expect(formatField()).toBeDisabled();
+    expect(document.querySelector("[data-page-discard]")).toBeDisabled();
     expect([isOn("41"), isOn("widget:7")]).toEqual([false, true]);
+    fireEvent.click(row("41")!);
     expect(target("41")).toHaveStyle({ left: "10%" });
     await release();
     await reopened();
@@ -163,17 +167,18 @@ describe("Während des Speicherns", () => {
 });
 
 describe("Jemand anderes war schneller", () => {
-  it("behält den Entwurf, nennt das Element und speichert beim zweiten Mal", async () => {
+  it("behält den Entwurf, nennt das Element und speichert nach der Entscheidung", async () => {
     await openScene("main");
     drag("41", [50, 0]);
     fireEvent.click(eye("widget:7"));
     server.alerts = [alertWith({ ...frame, x: 70 }, [], { revision: 9 })];
     await save();
-    expect(screen.getByText("„Raid“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal."))
+    expect(screen.getByText("„Raid“ wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt."))
       .toBeInTheDocument();
     expect(server.widgets[0]!.shown_in).toEqual(["main"]);
     expect(isOn("widget:7")).toBe(false);
     expect(target("41")).toHaveStyle({ left: "15%" });
+    keepMine();
     await save();
     expect(contents()[1]).toEqual({ alerts: [{ id: 41, record_id: "scene-alert-record", x: { from: 70, to: 15 } }],
       widgets: [{ id: 7, record_id: "record-a", shown: false }] });
@@ -183,7 +188,6 @@ describe("Jemand anderes war schneller", () => {
   describe("und hat den Alert herausgenommen", () => {
     const raid = { id: 41, record_id: "scene-alert-record" };
     const takeOut = () => { server.alerts = [{ ...alertWith(frame), places: [], revision: 9 }]; };
-    const away = () => document.querySelector<HTMLElement>('[data-away-id="41"]');
     const told = "„Raid“ liegt nicht mehr in dieser Szene. Nichts ist gespeichert. Füge ihn wieder hinzu oder verwirf die Änderung.";
 
     it("behält die Änderung, nennt sie an der Zeile und legt ihn nicht von selbst zurück", async () => {
@@ -193,22 +197,22 @@ describe("Jemand anderes war schneller", () => {
       await save();
       expect(contents()).toEqual([{ alerts: [{ ...raid, x: { from: 10, to: 15 } }] }]);
       expect(screen.getByText(told)).toBeInTheDocument();
-      expect(row("41")).toBeNull();
-      expect(away()).toHaveAccessibleName("Raid, nicht in dieser Szene, inzwischen herausgenommen, deine Änderung ist nicht gespeichert");
+      expect(target("41")).toBeNull();
+      expect(row("41")).toHaveAccessibleName("Raid, nebenan entfernt, deine Änderung ist nicht gespeichert");
       expect(document.querySelector(".scene-placement-status")).toHaveTextContent("„Raid“ liegt nicht mehr in dieser Szene.");
       // Auch noch einmal Speichern holt ihn nicht zurück.
       await save();
       expect(contents()[1]!.alerts![0]).not.toHaveProperty("placed");
       expect(server.alerts[0]!.places).toEqual([]);
-      expect(away()).toHaveTextContent("inzwischen herausgenommen");
+      expect(row("41")).toHaveTextContent("nebenan entfernt");
     });
 
-    it("bringt ihn mit „Hinzufügen“ samt der Änderung zurück", async () => {
+    it("bringt ihn mit „Wieder hinzufügen“ samt der Änderung zurück", async () => {
       await openScene("main");
       drag("41", [50, 0]);
       takeOut();
       await save();
-      fireEvent.click(button("Hinzufügen: Raid"));
+      fireEvent.click(inValues().getByRole("button", { name: "Wieder hinzufügen: Raid" }));
       expect(target("41")).toHaveStyle({ left: "15%" });
       await save();
       expect(contents()[1]).toEqual({ alerts: [{ ...raid, placed: true, on: true, x: { from: 10, to: 15 } }] });
@@ -216,17 +220,17 @@ describe("Jemand anderes war schneller", () => {
       clean();
     });
 
-    it("vergisst die Änderung mit „Verwerfen“, und die Zeile behält den Fokus", async () => {
+    it("vergisst die Änderung mit „Änderung verwerfen“, und der Fokus geht zur Nachbarzeile", async () => {
       await openScene("main");
       fireEvent.click(eye("41"));
       fireEvent.click(eye("widget:7"));
       takeOut();
       await save();
-      const drop = button("Änderung verwerfen: Raid");
+      const drop = within(row("41")!).getByRole("button", { name: "Änderung verwerfen: Raid" });
       drop.focus();
       fireEvent.click(drop);
-      expect(away()).toHaveFocus();
-      expect(away()).toHaveAccessibleName("Raid, nicht in dieser Szene, nirgends zu sehen");
+      expect(row("41")).toBeNull();
+      await waitFor(() => expect(row("topfi")).toHaveFocus());
       expect(isOn("widget:7")).toBe(false);
       await save();
       expect(contents()[1]).toEqual({ widgets: [{ id: 7, record_id: "record-a", shown: false }] });
@@ -267,8 +271,9 @@ describe("Jemand anderes war schneller", () => {
     const from = id === "topfi" ? 60 : 10;
     expect(placeOf(contents()[0]!)!.x!.from).toBe(from);
     expect(placeOf(contents()[0]!)!.x!.to).toBeCloseTo(from + 5, 1);
-    expect(screen.getByText(`„${about[id]}“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal.`))
+    expect(screen.getByText(`„${about[id]}“ wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt.`))
       .toBeInTheDocument();
+    keepMine();
     await save();
     expect(placeOf(contents()[1]!)!.x!.from).toBe(70);
     clean();
@@ -312,7 +317,7 @@ describe("Jemand anderes war schneller", () => {
     expect(target("41")).toHaveStyle({ left: "10%" });
   });
 
-  it("rückt Topfi erst nach der Ablehnung zurecht und speichert beim zweiten Mal", async () => {
+  it("rückt Topfi erst nach „Meine Werte behalten“ zurecht", async () => {
     server.topfi = { scene_place: { x: 60, y: 20, sw: 20 } };
     const { client } = await openScene("main");
     await type("topfi", "Topfi Breite %", "40");
@@ -320,8 +325,10 @@ describe("Jemand anderes war schneller", () => {
     await refetch(client);
     await save();
     expect(contents()).toEqual([{ topfi: { sw: { from: 20, to: 40 } } }]);
-    expect(screen.getByText("„Topfi“ wurde inzwischen geändert. Nichts ist gespeichert. Prüfe die Szene und speichere noch einmal."))
+    expect(screen.getByText("„Topfi“ wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt."))
       .toBeInTheDocument();
+    expect(screen.getByText("Topfi liegt nebenan bei Y 50, das passt nicht zu deinen Werten")).toBeInTheDocument();
+    keepMine();
     await save();
     expect(contents()[1]).toEqual({ topfi: { sw: { from: 20, to: 40 }, y: { from: 50, to: 312 / 1080 * 100 } } });
     expect(server.topfi.scene_place.sw).toBe(40);
@@ -330,11 +337,12 @@ describe("Jemand anderes war schneller", () => {
 
   it("nennt bei der Größe die Szene", async () => {
     await openScene("main");
-    fireEvent.click(button("9:16"));
+    pickFormat("9:16");
     server.mainSize = { w: 1280, h: 720 };
     await save();
-    expect(screen.getByText("Die Szene wurde inzwischen geändert. Nichts ist gespeichert. Prüfe sie und speichere noch einmal."))
+    expect(screen.getByText("Die Szene wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt."))
       .toBeInTheDocument();
+    keepMine();
     await save();
     expect(contents()[1]).toEqual({ size: { from: { w: 1280, h: 720 }, to: { w: 1080, h: 1920 } } });
   });
@@ -372,9 +380,9 @@ describe("Jemand anderes war schneller", () => {
   it("sagt es auch ohne Speicherversuch, wenn ein Abruf das Element nicht mehr bringt", async () => {
     const { client } = await openScene("main");
     drag("widget:7", [50, 0]);
-    server.widgets = [widget([inBoth[1]!])];
+    server.widgets = [];
     await act(() => client.invalidateQueries({ queryKey: keys.widgets("1234") }));
-    expect(await screen.findByText("„Wortliste“ liegt nicht mehr in dieser Szene.")).toBeInTheDocument();
+    expect(await screen.findByText("„Wortliste“ gibt es nicht mehr.")).toBeInTheDocument();
     await waitFor(clean);
     expect(server.sent).toEqual([]);
   });
@@ -429,12 +437,12 @@ describe("Gespeichert, aber nicht geladen", () => {
 
   it("öffnet die erste Szene auch, wenn der Server keine Adressen ausstellen kann", async () => {
     await openScene("main");
-    fireEvent.click(button("9:16"));
+    pickFormat("9:16");
     server.misread = noLinks();
     await save();
     expect(screen.getByText("Szene gespeichert.")).toBeInTheDocument();
     clean();
-    expect(button("9:16")).toHaveAttribute("aria-pressed", "true");
+    expect(formatField()).toHaveValue("9:16");
     fireEvent.click(eye("41"));
     await save();
     expect(contents()[1]).toEqual({ alerts: [{ id: 41, record_id: "scene-alert-record", on: false }] });

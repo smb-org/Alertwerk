@@ -1,6 +1,7 @@
 import { openView, openScene } from "./navigation";
 import { placeTopfi, switchAlert } from "./scene-content";
-import { pickBackground, pickFormat, saveScene } from "./scene-controls";
+import { layoutOf } from "./layout";
+import { pickBackground, pickFormat, saveScene, showSceneSettings } from "./scene-controls";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Locator, Page } from "@playwright/test";
@@ -153,9 +154,9 @@ async function startSession(page: Page): Promise<E2ESession> {
 }
 
 /** Die Option „Bild aus Medien“ ist gesperrt, bis die Medienliste Bilder enthält. */
-async function chooseSceneImage(toolbar: Locator): Promise<void> {
-  await expect(toolbar.locator('[data-scene-bg] option[value="image"]')).toBeEnabled();
-  await pickBackground(toolbar.page(), "image");
+async function chooseSceneImage(tools: Locator): Promise<void> {
+  await expect(tools.locator('[data-scene-bg] option[value="image"]')).toBeEnabled();
+  await pickBackground(tools.page(), "image");
 }
 
 async function waitForSceneLayout(page: Page): Promise<void> {
@@ -302,28 +303,18 @@ async function triggerRaid(page: Page, ruleId: number): Promise<void> {
   expect(sent.status, sent.body.error).toBe(202);
 }
 
-async function measureSceneToolbar(page: Page): Promise<{ intersections: string[]; toolbarIntersectsTabs: boolean }> {
+/** Was sich von Größe, Kopierknöpfen, Hintergrund und Hilfe überschneidet, auch mit dem Kopf des Dashboards. */
+async function overlappingControls(page: Page): Promise<string[]> {
   return page.evaluate(() => {
-    const toolbarElement = document.querySelector<HTMLElement>('[data-panel="scene"] [data-scene-toolbar]')!;
-    const tabsElement = document.querySelector<HTMLElement>(".channel-header")!;
-    const selectors = ["[data-box-preset]", "[data-obs-size]", "[data-copy-size]", "[data-scene-bg]",
-      "[data-scene-bg-image]", "[data-scene-help] > summary"];
-    const controls = selectors.flatMap((selector) => {
-      const element = toolbarElement.querySelector<HTMLElement>(selector);
-      if (!element) return [];
-      const bounds = element.getBoundingClientRect();
-      return bounds.width > 0 && bounds.height > 0
-        ? [{ selector, left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom }]
-        : [];
-    });
-    const intersections = controls.flatMap((a, index) => controls.slice(index + 1)
-      .filter((b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
-      .map((b) => `${a.selector} intersects ${b.selector}`));
-    const toolbarBounds = toolbarElement.getBoundingClientRect();
-    const tabsBounds = tabsElement.getBoundingClientRect();
-    return { intersections,
-      toolbarIntersectsTabs: toolbarBounds.left < tabsBounds.right && toolbarBounds.right > tabsBounds.left &&
-        toolbarBounds.top < tabsBounds.bottom && toolbarBounds.bottom > tabsBounds.top };
+    const panel = document.querySelector('[data-panel="scene"]')!;
+    const inPanel = [...panel.querySelectorAll(":is([data-scene-tools],[data-scene-own-settings]) :is(select,input,button,summary,[data-obs-size])")]
+      .filter((element) => !element.closest(".float"));
+    const controls = [document.querySelector(".channel-header")!, ...inPanel].map((element) => ({
+      name: element.getAttribute("aria-label") ?? (element.textContent || element.className), bounds: element.getBoundingClientRect()
+    })).filter(({ bounds }) => bounds.width > 0 && bounds.height > 0);
+    return controls.flatMap(({ name, bounds: a }, index) => controls.slice(index + 1)
+      .filter(({ bounds: b }) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
+      .map((other) => `${name} liegt über ${other.name}`));
   });
 }
 
@@ -549,8 +540,8 @@ test("focuses stacked full-frame alerts, hides and crops one, then persists a se
 
   await betaRow.locator("button[aria-pressed=true]").click();
   const betaFrame = page.locator(`[data-scene-stage] [data-scene-alert="${String(beta)}"]`);
-  // Ausgeschaltet bleibt er gewählt und auf der Bühne, bis ein anderer gewählt ist.
-  await expect(betaFrame).toHaveClass(/is-off/u);
+  // Ausgeschaltet bleibt er gewählt, auf der Bühne steht nur noch sein Umriss, solange der Zeiger auf der Zeile ist.
+  await expect(betaFrame).toHaveClass(/is-ghost/u);
   await expect(betaRow).toHaveAttribute("aria-current", "true");
   await gammaRow.click();
   await expect(betaFrame).toHaveCount(0);
@@ -835,88 +826,58 @@ test("mobile scene frames allow vertical page scrolling and tap selection", asyn
   }
 });
 
-test("shows the compact scene toolbar on one row at 1440 pixels", async ({ page }) => {
+test("shows background, view and help in one row below the stage at 1440 pixels", async ({ page }) => {
   await startSession(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await openScene(page);
 
-  const toolbar = page.locator('[data-panel="scene"] [data-scene-toolbar]');
-  await expect(toolbar).toBeVisible();
-  await expect(toolbar.getByRole("group", { name: "Format" })).toBeVisible();
-  await expect(toolbar.locator("[data-obs-size]")).toHaveText("1920 × 1080");
-  await expect(toolbar.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
-  await expect(toolbar.getByRole("group", { name: "Hintergrund" })).toBeVisible();
-  await expect(toolbar.locator("[data-scene-bg-image]")).toHaveCount(0);
-  await expect(page.locator("[data-scene-head]").getByRole("button", { name: "URL kopieren" })).toBeVisible();
-  const help = toolbar.locator("[data-scene-help] > summary");
+  const settings = page.locator("[data-scene-own-settings]");
+  await expect(settings.getByRole("combobox", { name: "Format" })).toBeVisible();
+  await expect(settings.locator("[data-obs-size]")).toHaveText("1920 × 1080");
+  await expect(settings.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "URL kopieren" })).toBeVisible();
+  const tools = page.locator("[data-scene-tools]");
+  await expect(tools.getByRole("group", { name: "Hintergrund" })).toBeVisible();
+  await expect(tools.locator("[data-scene-bg-image]")).toHaveCount(0);
+  const help = tools.locator("[data-scene-help] > summary");
   await expect(help).toBeVisible();
   await expect(help).toHaveAttribute("aria-label", "Hilfe zur Szenenplatzierung");
 
-  const row = await toolbar.evaluate((element) => {
-    const controls = ["[data-box-settings]", "[data-scene-bg-control]", "[data-scene-help]"]
-      .map((selector) => element.querySelector<HTMLElement>(selector)?.getBoundingClientRect())
-      .filter((bounds): bounds is DOMRect => Boolean(bounds));
-    const centers = controls.map((bounds) => (bounds.top + bounds.bottom) / 2);
+  const spread = () => tools.evaluate((element) => {
+    const centers = ["[data-scene-bg-control]", "[data-scene-solo]", "[data-scene-help]"]
+      .map((selector) => element.querySelector(selector)!.getBoundingClientRect()).map(({ top, bottom }) => (top + bottom) / 2);
     return Math.max(...centers) - Math.min(...centers);
   });
-  expect(row).toBeLessThanOrEqual(1);
+  expect(await spread()).toBeLessThanOrEqual(1);
 
   const stage = page.locator("[data-scene-stage]");
   const stageBeforeImage = await stage.boundingBox();
-  await chooseSceneImage(toolbar);
-  await expect(toolbar.locator("[data-scene-bg-image]")).toBeVisible();
-  const [stageWithImage, imageRow] = await Promise.all([
-    stage.boundingBox(), toolbar.evaluate((element) => {
-      const controls = ["[data-box-settings]", "[data-scene-bg-control]", "[data-scene-help]"]
-        .map((selector) => element.querySelector<HTMLElement>(selector)?.getBoundingClientRect())
-        .filter((bounds): bounds is DOMRect => Boolean(bounds));
-      const centers = controls.map((bounds) => (bounds.top + bounds.bottom) / 2);
-      return Math.max(...centers) - Math.min(...centers);
-    })
-  ]);
-  expect(imageRow).toBeLessThanOrEqual(1);
-  expect(stageWithImage?.y).toBeCloseTo(stageBeforeImage!.y, 0);
+  await chooseSceneImage(tools);
+  await expect(tools.locator("[data-scene-bg-image]")).toBeVisible();
+  expect(await spread()).toBeLessThanOrEqual(1);
+  expect(await overlappingControls(page)).toEqual([]);
+  expect(await stage.boundingBox()).toEqual(stageBeforeImage);
   await pickBackground(page, "checker");
-  await expect(toolbar.locator("[data-scene-bg]")).toHaveValue("checker");
+  await expect(tools.locator("[data-scene-bg]")).toHaveValue("checker");
 
   await help.click();
-  await expect(toolbar).toContainText("Doppelklick öffnet den Alert-Editor");
-  await expect(toolbar).toContainText("Alt+Klick wechselt den Fokus");
+  await expect(tools).toContainText("Doppelklick öffnet den Alert-Editor");
+  await expect(tools).toContainText("Alt+Klick wechselt den Fokus");
 });
 
-test("wraps the custom scene toolbar without overlapping controls at 1280 pixels", async ({ page }) => {
+test("keeps a custom size and a background image clear of each other at 1280 pixels", async ({ page }) => {
   await startSession(page);
   await page.setViewportSize({ width: 1280, height: 800 });
   await openScene(page);
   await waitForSceneLayout(page);
 
-  const toolbar = page.locator('[data-panel="scene"] [data-scene-toolbar]');
   await pickFormat(page, "custom");
-  await expect(toolbar.locator("[data-box-width]")).toBeVisible();
-  await expect(toolbar.locator("[data-box-height]")).toBeVisible();
-  await chooseSceneImage(toolbar);
-  await expect(toolbar.locator("[data-scene-bg-image]")).toBeVisible();
-
-  const layout = await toolbar.evaluate((element) => {
-    const controls = [...element.querySelectorAll<HTMLElement>("select,input,button,[data-scene-help] > summary")]
-      .filter((control) => {
-        const bounds = control.getBoundingClientRect();
-        return bounds.width > 0 && bounds.height > 0;
-      }).map((control) => {
-        const bounds = control.getBoundingClientRect();
-        return { selector: control.getAttribute("data-box-width") !== null ? "box width" :
-          control.getAttribute("data-box-height") !== null ? "box height" : control.outerHTML.slice(0, 80),
-          left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom };
-      });
-    const intersections = controls.flatMap((a, index) => controls.slice(index + 1)
-      .filter((b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
-      .map((b) => `${a.selector} intersects ${b.selector}`));
-    const groupTops = [".scene-toolbar-box-row", ".scene-toolbar-background-row", ".scene-toolbar-actions-row"]
-      .map((selector) => element.querySelector<HTMLElement>(selector)!.getBoundingClientRect().top);
-    return { intersections, groupTops };
-  });
-  expect(layout.intersections).toEqual([]);
-  expect(layout.groupTops.some((top) => top > layout.groupTops[0]! + 1)).toBe(true);
+  await expect(page.locator("[data-box-width]")).toBeVisible();
+  await expect(page.locator("[data-box-height]")).toBeVisible();
+  const tools = page.locator("[data-scene-tools]");
+  await chooseSceneImage(tools);
+  await expect(tools.locator("[data-scene-bg-image]")).toBeVisible();
+  expect(await overlappingControls(page)).toEqual([]);
 });
 
 test("keeps scene placement controls reachable by page scrolling in a short window", async ({ page }) => {
@@ -943,7 +904,7 @@ test("keeps scene placement controls reachable by page scrolling in a short wind
   expect(Math.max(scroll.mainTop, scroll.pageTop)).toBeGreaterThan(0);
 });
 
-test("a short placement list ends with its last entry and leaves the stage height alone", async ({ page }) => {
+test("a short placement list does not scroll, and all columns are equally high", async ({ page }) => {
   await page.setViewportSize({ width: 1519, height: 739 });
   await page.route("**/api/c/4567/alerts", async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
@@ -956,18 +917,18 @@ test("a short placement list ends with its last entry and leaves the stage heigh
   await openScene(page);
   await waitForSceneLayout(page);
   await expect(page.locator(".scene-list-row")).toHaveCount(2);
-  const layout = await page.evaluate(() => {
-    const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-    return { list: box(".scene-list"), wrap: box(".scene-stage-wrap"),
-      lastRow: [...document.querySelectorAll(".scene-list-row")].at(-1)!.getBoundingClientRect().bottom };
-  });
-  expect(layout.list.bottom - layout.lastRow, "kein leerer Rest unter der letzten Platzierung").toBeLessThanOrEqual(12);
-  expect(Math.abs(layout.list.top - layout.wrap.top), "Oberkanten bündig").toBeLessThanOrEqual(1);
-  expect(layout.wrap.height, "die Bühne behält ihre Höhe").toBeCloseTo(739 - 211, 0);
+  const columns = await page.evaluate(() => [".scene-list", "[data-scene-middle]", "[data-scene-settings]"].map((selector) => {
+    const { top, bottom } = document.querySelector(selector)!.getBoundingClientRect();
+    return { top: Math.round(top), bottom: Math.round(bottom) };
+  }));
+  expect(columns[1]).toEqual(columns[0]);
+  expect(columns[2]).toEqual(columns[0]);
+  expect(columns[0]!.bottom, "bis kurz vor den unteren Rand").toBe(739 - 10);
+  expect((await layoutOf(page)).scrollers).toEqual([]);
 });
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 560 }, { width: 1519, height: 739 }]) {
-  test(`the placement list scrolls with the page at ${String(viewport.width)} x ${String(viewport.height)}`, async ({ page }) => {
+  test(`the placement list scrolls in its column at ${String(viewport.width)} x ${String(viewport.height)}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     // Viele Platzierungen nur in der Antwort, damit im gemeinsamen Testkanal nichts zurückbleibt.
     await page.route("**/api/c/4567/alerts", async (route) => {
@@ -985,101 +946,69 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1280, height: 560
     await waitForSceneLayout(page);
     await expect(page.locator(".scene-list-row").filter({ hasText: "Kopie 12" })).toBeVisible();
     const layout = () => page.evaluate(() => {
-      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-      const list = document.querySelector<HTMLElement>(".scene-list")!;
-      const stage = box("[data-scene-stage]");
-      return { scrollY, savebar: innerHeight, stage: { top: stage.top, width: stage.width, height: stage.height },
-        wrapHeight: box(".scene-stage-wrap").height, list: { top: box(".scene-list").top, bottom: box(".scene-list").bottom },
-        lastRow: [...list.querySelectorAll(".scene-list-row")].at(-1)!.getBoundingClientRect().bottom,
-        scrollers: [list, ...list.querySelectorAll("*")].filter((element) =>
-          /auto|scroll|hidden/.test(getComputedStyle(element).overflowY) && element.scrollHeight > element.clientHeight + 1).length };
+      const box = (selector: string) => {
+        const { top, bottom, left, width, height } = document.querySelector(selector)!.getBoundingClientRect();
+        return { top, bottom, left, width, height };
+      };
+      return { scrollY, stage: box("[data-scene-stage]"), search: box(".scene-list-tools input"), head: box(".scene-list-head"),
+        list: box(".scene-list-scroll"), lastRow: [...document.querySelectorAll(".scene-list-row")].at(-1)!.getBoundingClientRect().bottom };
     });
     const start = await layout();
-    expect(start.scrollers, "kein eigener Scrollbereich").toBe(0);
-    expect(start.lastRow).toBeLessThanOrEqual(start.list.bottom);
-    expect(start.wrapHeight, "die Bühne behält ihre Höhe").toBeCloseTo(viewport.height - 211, 0);
+    expect((await layoutOf(page)).scrollers, "nur die Liste rollt, nicht die Seite").toEqual(["div.scene-list-scroll"]);
     expect(start.stage.width / start.stage.height).toBeCloseTo(16 / 9, 2);
+    expect(start.list.bottom).toBeLessThanOrEqual(viewport.height);
 
-    await page.evaluate(() => { window.scrollTo(0, 200); });
-    const scrolled = await layout();
-    expect(scrolled.scrollY).toBe(200);
-    expect(start.list.top - scrolled.list.top).toBeCloseTo(200, 0);
-    expect(start.stage.top - scrolled.stage.top).toBeCloseTo(200, 0);
+    // Die Liste rollt allein: Kopf, Suche und Bühne bleiben stehen, die letzte Platzierung ist zu erreichen.
+    await page.locator(".scene-list-scroll").hover();
+    await page.mouse.wheel(0, 5000);
+    await expect.poll(async () => (await layout()).lastRow).toBeLessThanOrEqual(start.list.bottom);
+    expect({ ...await layout(), lastRow: 0 }).toEqual({ ...start, lastRow: 0 });
 
-    await page.locator("[data-scene-stage]").click({ position: { x: start.stage.width / 2, y: start.stage.height * 0.8 } });
+    // Auf dem ersten der Kopien, die alle übereinanderliegen.
+    await page.locator('[data-scene-stage] [data-scene-id="9001"]').click({ force: true });
     await expect(page.locator(".scene-list-row.is-selected")).toHaveCount(1);
-    expect((await layout()).scrollY, "Auswahl in der Bühne scrollt nicht").toBe(200);
-
-    await page.evaluate(() => { window.scrollTo(0, document.documentElement.scrollHeight); });
-    const end = await layout();
-    expect(end.lastRow, "letzte Platzierung über der Leiste").toBeLessThan(end.savebar);
+    await expect(page.locator(".scene-list-row.is-selected"), "die gewählte Zeile rollt ins Bild").toBeInViewport({ ratio: 1 });
+    expect({ ...await layout(), lastRow: 0 }, "Auswahl in der Bühne verschiebt nichts").toEqual({ ...start, lastRow: 0 });
   });
 }
 
-test("keeps scene toolbar controls clear of each other and the section tabs at 360 pixels", async ({ page }) => {
+test("keeps scene controls clear of each other and of the header at 360 and 1024 pixels", async ({ page }) => {
   await startSession(page);
   await page.setViewportSize({ width: 360, height: 740 });
   await openScene(page);
 
-  const toolbar = page.locator('[data-panel="scene"] [data-scene-toolbar]');
-  await expect(toolbar).toBeVisible();
-  await expect(toolbar.locator("[data-box-preset]")).toBeVisible();
-  await expect(toolbar.locator("[data-obs-size]")).toBeVisible();
-  await expect(toolbar.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
-  await expect(toolbar.locator("[data-scene-bg]")).toBeVisible();
-  const copyUrl = page.locator("[data-scene-head]").getByRole("button", { name: "URL kopieren" });
-  await expect(copyUrl).toBeVisible();
-  const layout = await measureSceneToolbar(page);
-  expect(layout, "toolbar controls stay separated and the toolbar card clears the section tabs").toEqual({
-    intersections: [], toolbarIntersectsTabs: false
-  });
-
-  await chooseSceneImage(toolbar);
-  await expect(toolbar.locator("[data-scene-bg-image]")).toBeVisible();
-  const imageLayout = await measureSceneToolbar(page);
-  expect(imageLayout.intersections, "the image selector stays separated from other toolbar controls").toEqual([]);
+  const settings = page.locator("[data-scene-own-settings]");
+  const tools = page.locator("[data-scene-tools]");
+  const expectControls = async () => {
+    await expect(settings.locator("[data-box-preset]")).toBeVisible();
+    await expect(settings.locator("[data-obs-size]")).toBeVisible();
+    await expect(settings.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
+    await expect(settings.getByRole("button", { name: "URL kopieren" })).toBeVisible();
+    await expect(tools.locator("[data-scene-bg-control]")).toBeVisible();
+    expect(await overlappingControls(page)).toEqual([]);
+  };
+  await expectControls();
+  await chooseSceneImage(tools);
+  await expect(tools.locator("[data-scene-bg-image]")).toBeVisible();
+  expect(await overlappingControls(page)).toEqual([]);
   await pickBackground(page, "checker");
-  await expect(toolbar.locator("[data-scene-bg]")).toHaveValue("checker");
+  await expect(tools.locator("[data-scene-bg]")).toHaveValue("checker");
 
-  await page.locator("[data-scene-stage]").evaluate((stage) => {
-    stage.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-  });
   // Die Seite scrollt als Ganzes: Der Inhalt läuft unter dem klebenden Kopf durch, der Kopf muss ihn überdecken.
-  const tabsPaintAboveToolbar = await page.evaluate(() => {
-    const toolbarElement = document.querySelector<HTMLElement>('[data-panel="scene"] [data-scene-toolbar]')!;
-    const tab = document.querySelector<HTMLElement>(".channel-header")!;
-    const toolbarBounds = toolbarElement.getBoundingClientRect();
-    const tabBounds = tab.getBoundingClientRect();
-    const left = Math.max(toolbarBounds.left, tabBounds.left);
-    const right = Math.min(toolbarBounds.right, tabBounds.right);
-    const top = Math.max(toolbarBounds.top, tabBounds.top);
-    const bottom = Math.min(toolbarBounds.bottom, tabBounds.bottom);
-    if (left >= right || top >= bottom) return true;
-    const target = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
-    return target?.closest(".channel-header") === tab;
+  const covering = await tools.evaluate((element) => {
+    const header = document.querySelector(".channel-header")!;
+    window.scrollBy(0, element.getBoundingClientRect().top - header.getBoundingClientRect().top);
+    const [a, b] = [element.getBoundingClientRect(), header.getBoundingClientRect()];
+    const [top, bottom] = [Math.max(a.top, b.top), Math.min(a.bottom, b.bottom)];
+    return { overlap: bottom - top, covers: document.elementFromPoint(a.left + 20, (top + bottom) / 2)?.closest(".channel-header") === header };
   });
-  expect(tabsPaintAboveToolbar, "the sticky header stays visible when the scene scrolls underneath it").toBe(true);
+  expect(covering.overlap).toBeGreaterThan(20);
+  expect(covering.covers, "the sticky header stays visible when the scene scrolls underneath it").toBe(true);
 
   await page.setViewportSize({ width: 1024, height: 740 });
-  await page.evaluate(() => {
-    document.querySelector<HTMLElement>(".workspace-main")!.scrollTop = 0;
-    window.scrollTo(0, 0);
-  });
-  await expect(toolbar.locator("[data-box-preset]")).toBeVisible();
-  await expect(toolbar.locator("[data-obs-size]")).toBeVisible();
-  await expect(toolbar.getByRole("button", { name: "OBS-Quellgröße kopieren" })).toBeVisible();
-  await expect(toolbar.locator("[data-scene-bg]")).toBeVisible();
-  await expect(copyUrl).toBeVisible();
-  const rows = await page.evaluate(() => [".scene-toolbar-box-row", ".scene-toolbar-background-row", ".scene-toolbar-actions-row"]
-    .map((selector) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect())
-    .map((bounds) => ({ top: bounds.top, bottom: bounds.bottom })));
-  const tabletLayout = await measureSceneToolbar(page);
-  expect(tabletLayout, "the toolbar rows remain separate at 1024 pixels").toEqual({
-    intersections: [], toolbarIntersectsTabs: false
-  });
-  expect(rows[1]!.top).toBeGreaterThan(rows[0]!.bottom);
-  // Die Hilfe allein bekommt keine eigene Zeile: Sie steht neben dem Hintergrund.
-  expect(rows[2]!.top).toBeLessThan(rows[1]!.bottom);
+  await page.evaluate(() => { window.scrollTo(0, 0); });
+  await showSceneSettings(page);
+  await expectControls();
 });
 
 test("stacks scene labels when alert frames share a corner", async ({ page }) => {
@@ -1154,7 +1083,8 @@ test("arrow keys collect, saving is one write and one question, and discarding s
   await page.goto(settingsPath(session));
   await openView(page, "alerts");
   await openScene(page);
-  const row = page.locator("[data-scene-values], .scene-list-row[data-target-id]:not([data-target-id=topfi])").last();
+  // Auf der Bühne verschieben die Pfeile, in der Liste wählen sie.
+  const row = page.locator("[data-scene-stage] [data-scene-alert]").last();
   await row.focus();
   await row.press("Enter");
   const x = page.locator('[data-scene-values] [data-scene-field="x"]');

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AlertEditor } from "../../src/dashboard/editor/AlertEditor";
 import type { EditorMedia } from "../../src/dashboard/editor/preview";
 import { createEditorStore } from "../../src/dashboard/editor/store";
+import { clearToast, getToastSnapshot } from "../../src/dashboard/shell/toast";
 import type { AlertDocument, CompositionLayer, LayerAnimation } from "../../src/shared/types";
 import { sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
@@ -69,6 +70,56 @@ describe("Vorschau: Ton und Videos", () => {
         .filter((element) => element.style.visibility !== "hidden").map((element) => element.dataset.layerId!).sort()
     };
   }
+
+  describe("vom Browser blockiert", () => {
+    /** Was der Browser ablehnt. */
+    const refuse = (name: string, match: string): void => {
+      vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(function (this: HTMLMediaElement) {
+        started.push(this);
+        return this.matches(match) ? Promise.reject(new DOMException("", name)) : Promise.resolve();
+      });
+    };
+    const settle = () => act(async () => { for (let turn = 0; turn < 5; turn += 1) await Promise.resolve(); });
+    beforeEach(() => clearToast());
+    afterEach(() => clearToast());
+
+    it.each([
+      ["Sound ohne Stimme", "audio", () => quiet()],
+      ["Video", "video", () => quiet({ sound_media_id: null, layers: [video("clip", 3, { audio: true })] })],
+      // Ein Grund, eine Meldung.
+      ["beides", "audio,video", () => quiet({ layers: [video("clip", 3, { audio: true })] })]
+    ])("%s: sagt es einmal je Abspielen", async (_name, match, make) => {
+      refuse("NotAllowedError", match);
+      const { store, toggle } = editor(make());
+      toggle();
+      await settle();
+      expect(getToastSnapshot()).toMatchObject({ kind: "hint",
+        content: "Der Browser hat den Ton blockiert. Klick noch einmal auf „Abspielen“." });
+      const shown = getToastSnapshot();
+      act(() => store.actions.mutate((next) => { next.volume = 0.3; }));
+      await settle();
+      expect(getToastSnapshot()).toBe(shown);
+      expect(store.getSnapshot().preview.playing).toBe(true);
+      act(() => clearToast());
+      toggle(); toggle();
+      await settle();
+      expect(getToastSnapshot()).not.toBeNull();
+    });
+
+    it("schweigt, wenn das eigene Anhalten den Start abbricht oder schon angehalten ist", async () => {
+      refuse("AbortError", "audio,video");
+      const first = editor(quiet());
+      first.toggle();
+      await settle();
+      expect(getToastSnapshot()).toBeNull();
+      first.view.unmount();
+      refuse("NotAllowedError", "audio,video");
+      const { toggle } = editor(quiet());
+      toggle(); toggle();
+      await settle();
+      expect(getToastSnapshot()).toBeNull();
+    });
+  });
 
   it("keeps the sound running when the document changes", () => {
     const { store, toggle, frame } = editor(quiet({ layers: [main({ exit: { type: "fade", delay_ms: 0, duration_ms: 400 } })] }));

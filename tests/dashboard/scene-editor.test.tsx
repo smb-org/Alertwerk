@@ -18,6 +18,7 @@ describe("Plätze einer weiteren Szene", () => {
     server.alerts = [alertWith(undefined, [{ overlay: "irl", on: true, place: { x: 5, y: 40, sw: 90 } }])];
     const resolve = vi.spyOn(editorPreview, "resolveEditorScene");
     await openScene("irl");
+    fireEvent.click(row("41")!);
     const frame = target("41")!;
     expect(frame).toHaveStyle({ left: "5%", top: "40%", width: "90%" });
     expect(frame.style.aspectRatio).toBe("1920 / 1080");
@@ -29,6 +30,8 @@ describe("Plätze einer weiteren Szene", () => {
 
   it("nimmt für einen Alert ohne Eintrag den Platz aus seinem Rahmen", async () => {
     await openScene("irl");
+    // Dort ist er aus: Nur sein Umriss steht da.
+    act(() => row("41")!.focus());
     expect(target("41")).toHaveStyle({ left: "10%", top: "20%", width: "40%" });
   });
 
@@ -71,7 +74,7 @@ describe("Plätze einer weiteren Szene", () => {
     expect(target("topfi")).not.toBeNull();
     show("irl");
     await waitFor(() => expect(rowNames()).toEqual(["Wortliste", "Raid"]));
-    fireEvent.click(row("widget:7")!);
+    act(() => row("widget:7")!.focus());
     expect(target("widget:7")).toHaveStyle({ left: "50%", top: "60%", width: "30%" });
     expect(target("topfi")).toBeNull();
     expect(document.querySelector('[data-scene-label="topfi"]')).toBeNull();
@@ -144,17 +147,20 @@ describe("Zwei Personen", () => {
     expect(server.sent).toHaveLength(1);
   });
 
-  it("nimmt Topfi aus dem Entwurf, wenn er inzwischen in einer anderen Szene liegt", async () => {
+  it("fragt, was gilt, wenn Topfi inzwischen in einer anderen Szene liegt", async () => {
     await openScene("main");
     drag("topfi", [-100, 0]);
     expect(target("topfi")).toHaveStyle({ left: "50%" });
     // Ein anderer Tab: gleiche Prozentwerte, andere Szene.
     server.scenes = [scene({ topfi: false }), irl({ topfi: true })];
     await save();
-    expect(screen.getByText("„Topfi“ liegt nicht mehr in dieser Szene. Nichts ist gespeichert.")).toBeInTheDocument();
+    expect(screen.getByText("„Topfi“ wurde inzwischen geändert. Nichts ist gespeichert. Entscheide über der Bühne, was gilt.")).toBeInTheDocument();
+    expect(screen.getByText("Topfi liegt jetzt in IRL")).toBeInTheDocument();
     expect(server.topfi.scene_place).toEqual({ x: 60, y: 30, sw: 20 });
     expect(target("topfi")).toBeNull();
-    expect(saveState()).toBe("Alle Änderungen gespeichert");
+    expect(saveState()).toBe("Ungespeichert: Gaming");
+    fireEvent.click(screen.getByRole("button", { name: "Stand von nebenan übernehmen" }));
+    await waitFor(() => expect(saveState()).toBe("Alle Änderungen gespeichert"));
   });
 });
 
@@ -221,20 +227,20 @@ describe("Fremde Seite in der Szene", () => {
   });
 
   it("sagt ohne Adresse, dass sie fehlt", async () => {
-    server.widgets = [page({ address_host: null, address_revision: null, live: null, shown_in: [] })];
+    server.widgets = [page({ address_host: null, address_revision: null })];
     await openScene("main");
     fireEvent.click(row("widget:7")!);
     expect(texts()).toEqual(["Spendenziel", "Adresse fehlt"]);
     expect(document.querySelector("iframe")).toBeNull();
   });
 
-  it("trägt auch ausgeblendet nur Name und Host, ohne Schild darüber", async () => {
+  it("ist ausgeschaltet ein Umriss mit Schild, ohne Platzhalter", async () => {
     server.widgets = [page({ live: null, shown_in: [] })];
     await openScene("main");
-    fireEvent.click(row("widget:7")!);
-    expect(texts()).toEqual(["Spendenziel", "widget.example"]);
-    expect(target("widget:7")).toHaveClass("is-off");
-    expect(target("widget:7")!.querySelector(".scene-frame-name")).toBeNull();
+    act(() => row("widget:7")!.focus());
+    expect(target("widget:7")).toHaveClass("is-ghost");
+    expect(texts()).toEqual([]);
+    expect(target("widget:7")!.querySelector(".scene-frame-name")).toHaveTextContent("Spendenziel · aus");
   });
 
   it("lässt sich wie jedes Widget ziehen und speichern", async () => {

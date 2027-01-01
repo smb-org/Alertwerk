@@ -464,7 +464,7 @@ for (const [name, level] of [["mit zu hohen Seitenberechtigungen in OBS", 4], ["
   });
 }
 
-test("über die Oberfläche: anlegen, im Pult sofort und in „Szenen“ erst mit „Speichern“ einblenden", async ({ page, context }) => {
+test("über die Oberfläche: anlegen, im Pult sofort und in „Szenen“ erst mit „Speichern“ einschalten", async ({ page, context }) => {
   test.setTimeout(60_000);
   await page.setViewportSize({ width: 1519, height: 739 });
   const inDashboard: string[] = [];
@@ -490,13 +490,18 @@ test("über die Oberfläche: anlegen, im Pult sofort und in „Szenen“ erst mi
   const widget = (await widgetsOf(page)).find((item) => item.name === name)!;
   expect(widget).toMatchObject({ kind: "web_page", settings: { w: 640, h: 360 }, address_host: "widget.example", live: null });
   await addFromWidgets(page, name);
-  await saveScene(page);
   expect(loads).toEqual([]);
-
-  await openView(page, "desk");
-  await page.getByRole("button", { name: `Einblenden: ${name}`, exact: true }).click();
+  // Hinzugefügt ist es nach „Speichern“ gleich eingeblendet.
+  await saveScene(page);
   await foreign();
   expect(loads).toEqual([`${FOREIGN}geheimer-pfad?key=versteckt`]);
+
+  await openView(page, "desk");
+  await page.getByRole("button", { name: `Ausblenden: ${name}`, exact: true }).click();
+  await expect(shown(widget)).toHaveCount(0);
+  await page.getByRole("button", { name: `Einblenden: ${name}`, exact: true }).click();
+  await foreign();
+  expect(loads).toHaveLength(2);
   await page.getByRole("button", { name: `Ausblenden: ${name}`, exact: true }).click();
   await expect(shown(widget)).toHaveCount(0);
 
@@ -504,13 +509,13 @@ test("über die Oberfläche: anlegen, im Pult sofort und in „Szenen“ erst mi
   await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
   const main = (await scenesOf(page))[0]!;
   const before = received.length;
-  await page.getByRole("button", { name: `${name} in ${main.name} einblenden`, exact: true }).click();
+  await page.getByRole("button", { name: `${name} in ${main.name} einschalten`, exact: true }).click();
   await expect(page.locator(".scene-widget-page")).toHaveText(`${name}widget.example`);
   expect(received.slice(before).filter((message) => message.startsWith("{"))).toEqual([]);
-  expect(loads).toHaveLength(1);
+  expect(loads).toHaveLength(2);
   await saveScene(page);
   await foreign();
-  expect(loads).toHaveLength(2);
+  expect(loads).toHaveLength(3);
   await expect(page.locator(".scene-widget-page")).toHaveText(`${name}widget.example`);
 
   // Das Dashboard fragt die fremde Seite nie an und hat auch keinen Rahmen für sie.

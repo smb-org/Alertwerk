@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, vi } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import { releasePendingAbortableGates, waitForAbortableGate } from "../abort-aware-gate";
 import { AlertsSection } from "../../src/dashboard/editor/AlertsSection";
 import { keys } from "../../src/dashboard/data/keys";
@@ -11,6 +11,22 @@ import type { SceneRequest, SceneTarget } from "../../src/dashboard/scenes/scene
 import { presetOf, type SceneContent } from "../../src/shared/overlays";
 import type { AlertDocument } from "../../src/shared/types";
 import { applyContent } from "./scene-content-server";
+
+/** Hebt die Auswahl mit Escape auf, von mehreren in zwei Schritten: Dann stehen rechts die Einstellungen der Szene. */
+export function clearSelection(): void {
+  const settings = () => document.querySelector<HTMLElement>("[data-scene-own-settings]")!;
+  for (let step = 0; step < 2 && settings().hidden; step += 1) {
+    fireEvent.keyDown(document.querySelector("[data-scene-view]")!, { key: "Escape" });
+  }
+  expect(settings().hidden).toBe(false);
+}
+
+export const formatField = () => document.querySelector<HTMLElement>("[data-box-preset]")!;
+/** Wählt das Format der Szene; das Feld gibt es nur, solange nichts gewählt ist. */
+export function pickFormat(preset: string): void {
+  clearSelection();
+  fireEvent.change(formatField(), { target: { value: preset } });
+}
 
 const pendingResponseReleases = new Set<() => void>();
 
@@ -243,12 +259,12 @@ export function renderSceneSection(alert = sceneAlert(), options: {
           mainSize: { w, h } }, "main", body as SceneContent);
         if (!saved) return conflictAt(latestAlert);
         if (saved instanceof Response) return saved;
-        latestAlerts = saved.alerts as SceneTestAlert[];
+        latestAlerts = saved.state.alerts as SceneTestAlert[];
         latestAlert = latestAlerts.find((item) => item.id === latestAlert.id) ?? latestAlert;
-        latestTopfi = { ...latestTopfi, scene_place: { ...latestTopfi.scene_place as object, ...saved.topfi } };
+        latestTopfi = { ...latestTopfi, scene_place: { ...latestTopfi.scene_place as object, ...saved.state.topfi } };
         if (body?.size) latestConfig = { ...latestConfig, revision: Number(latestConfig.revision) + 1, config: {
-          ...(latestConfig.config as object), alert_box: { preset: presetOf(saved.mainSize.w, saved.mainSize.h), ...saved.mainSize } } };
-        return new Response(null, { status: 204 });
+          ...(latestConfig.config as object), alert_box: { preset: presetOf(saved.state.mainSize.w, saved.state.mainSize.h), ...saved.state.mainSize } } };
+        return saved.answer;
       };
       if (!options.deferSceneSave) return saveScene();
       return holdResponse(releaseSceneSave, saveScene, init.signal);
@@ -413,4 +429,25 @@ export function renderSceneSection(alert = sceneAlert(), options: {
 
 export function seedSceneQuery(client: QueryClient, channelId: string, alert: SceneTestAlert): void {
   client.setQueryData(keys.alerts(channelId), { alerts: [alert] });
+}
+
+/** Aus der Szene in den Alert-Editor oder zu „Widgets“: wählen, dann der Weg rechts. */
+export function openFromScene(id: string): void {
+  fireEvent.click(document.querySelector(`.scene-list-row[data-target-id="${id}"]`)!);
+  fireEvent.click(document.querySelector(`[data-scene-settings] [data-scene-open="${id}"]`)!);
+}
+
+const leaveDialog = () => document.querySelector<HTMLElement>("dialog[data-leave-ask][open]");
+
+/** Der Titel des Dialogs beim Verlassen, `null` ohne ihn. */
+export const leaveQuestion = (): string | null => leaveDialog()?.querySelector("h2")?.textContent ?? null;
+
+/** Beantwortet den Dialog beim Verlassen. */
+export async function answerLeave(name: "Abbrechen" | "Verwerfen" | "Speichern"): Promise<void> {
+  const found = [...leaveDialog()?.querySelectorAll("button") ?? []].find((button) => button.textContent === name);
+  if (!found) throw new Error(`Kein Dialog mit „${name}“`);
+  await act(async () => {
+    fireEvent.click(found);
+    await new Promise((done) => { setTimeout(done, 30); });
+  });
 }

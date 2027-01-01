@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, vi } from "vitest";
 import { request } from "../../src/dashboard/data/api";
 import { keys } from "../../src/dashboard/data/keys";
-import type { EditorAlert } from "../../src/dashboard/editor/preview";
+import type { EditorAlert, EditorMedia, EditorPreviewRule } from "../../src/dashboard/editor/preview";
 import { createEditorStore, type EditorStore } from "../../src/dashboard/editor/store";
 import { useScenes } from "../../src/dashboard/scenes/scene-data";
 import { SceneEditor } from "../../src/dashboard/scenes/SceneEditor";
@@ -41,6 +41,9 @@ export const server = {
   widgets: [] as WidgetView[],
   topfi: { scene_place: { x: 60, y: 30, sw: 20 } },
   mainSize: { w: 1920, h: 1080 },
+  media: [] as EditorMedia[],
+  rules: [] as EditorPreviewRule[] | undefined,
+  mediaStatus: "ready" as "ready" | "loading" | "error",
   sent: [] as Sent[],
   reads: [] as string[],
   /** Hält jeden Schreibaufruf auf, bis er freigegeben ist. */
@@ -48,7 +51,7 @@ export const server = {
   refuse: null as ((call: Sent) => Response | null) | null,
   /** Beantwortet jeden Leseaufruf anders. */
   misread: null as ((path: string) => Response | null) | null,
-  topfiSettingsOpened: 0, alertsOpened: 0
+  topfiSettingsOpened: 0, alertsOpened: 0, widgetsOpened: [] as number[]
 };
 
 export function alertWith(frame: AlertFrame | undefined, further: AlertPlaceInfo[] = [], patch: Partial<EditorAlert> = {}): EditorAlert {
@@ -63,21 +66,18 @@ function saveContent(key: string, body: SceneContent): Response {
   const saved = applyContent({ scenes: server.scenes, alerts: server.alerts, widgets: server.widgets, topfi: { x, y, sw },
     mainSize: server.mainSize }, key, body);
   if (saved instanceof Response) return saved;
-  const { topfi, ...rest } = saved;
+  const { topfi, ...rest } = saved.state;
   Object.assign(server, rest, { topfi: { scene_place: topfi } });
-  return new Response(null, { status: 204 });
+  return saved.answer;
 }
 
 function answerWrite(call: Sent): Response {
   const special = server.refuse?.(call);
   if (special) return special;
   const { path, body } = call;
+  if (path === "/test") return Response.json({ ok: true });
   const content = /^\/overlays\/([^/]+)\/content$/u.exec(path);
   if (content) return saveContent(content[1]!, body as SceneContent);
-  if (path === "/topfi/overlay") {
-    server.scenes = server.scenes.map((item) => ({ ...item, topfi: item.key === body.overlay }));
-    return Response.json({ overlay: body.overlay });
-  }
   if (path === "/config") return Response.json({ config: { alert_box: { preset: "16:9", ...server.mainSize }, scene_bg: body.scene_bg }, revision: 2 });
   const renamed = server.scenes.find(({ key }) => path === `/overlays/${key}`);
   if (renamed) {
@@ -101,8 +101,8 @@ export function startServer(): void {
     // In „IRL“ liegt er auch, dort ist er aus.
     alerts: [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 }, [{ overlay: "irl", on: false, place: null }])],
     widgets: [widget([{ overlay: "main", place: { x: 10, y: 20, sw: 20 } }, { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }])],
-    topfi: { scene_place: { x: 60, y: 30, sw: 20 } }, mainSize: { ...mainSize }, sent: [], reads: [], gate: null, refuse: null,
-    misread: null, topfiSettingsOpened: 0, alertsOpened: 0
+    topfi: { scene_place: { x: 60, y: 30, sw: 20 } }, mainSize: { ...mainSize }, media: [], rules: [], mediaStatus: "ready", sent: [], reads: [], gate: null, refuse: null,
+    misread: null, topfiSettingsOpened: 0, alertsOpened: 0, widgetsOpened: []
   } satisfies typeof server);
   vi.mocked(confirmLive).mockReset().mockReturnValue(true);
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
@@ -141,6 +141,7 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
   const configQuery = useQuery({ queryKey: keys.config("1234"), queryFn: () => request<ConfigResponse>(`${api}/config`) });
   const topfiQuery = useQuery({ queryKey: keys.topfi("1234"), queryFn: () => request<TopfiResponse>(`${api}/topfi`) });
   const widgetsQuery = useWidgets("1234", { poll: true });
+  const testSource = { rules: server.rules, mediaStatus: server.mediaStatus };
   const config = useSceneConfig({ channelId: "1234", store: ownStore, query: configQuery });
   const scenesQuery = useScenes("1234", { enabled: true });
   const { data: list } = scenesQuery;
@@ -150,9 +151,9 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
     alertsQuery, configQuery, topfiQuery, widgetsQuery, scenesQuery });
   return <>
     <SceneEditor channelId="1234" role="owner" info={shown} active request={jump} requestLoading={false} sceneKey={sceneKey}
-      alerts={edits.alerts} media={[]} topfiSubtitles config={config} edits={edits} onOpenList={() => undefined}
+      alerts={edits.alerts} media={server.media} topfiSubtitles config={config} edits={edits} testSource={testSource} onOpenList={() => undefined}
       onOpenAlert={() => { server.alertsOpened += 1; }} onOpenTopfiSettings={() => { server.topfiSettingsOpened += 1; }}
-      onOpenWidget={() => undefined} />
+      onOpenWidget={(id) => { server.widgetsOpened.push(id); }} />
     <SaveBar activeSection="scene" />
     <Toasts />
   </>;
@@ -160,13 +161,24 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
 
 export const target = (id: string) => document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${id}"]`);
 export const row = (id: string) => document.querySelector<HTMLElement>(`.scene-list-row[data-target-id="${id}"]`);
+export const eye = (id: string) => row(id)!.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
+/** ✕ und „Zurückholen“ an der Zeile. */
+export const removeAt = (id: string) => within(row(id)!).getByRole("button", { name: /^Entfernen: / });
+export const restoreAt = (id: string) => within(row(id)!).getByRole("button", { name: /^Zurückholen: / });
+/** Ein Knopf, Schalter oder Link rechts zum Gewählten. */
+export const inValues = () => within(document.querySelector<HTMLElement>("[data-scene-values]")!);
+/** Über das Fenster „Hinzufügen“. */
+export function addHere(id: string): void {
+  if (!screen.queryByRole("dialog")) fireEvent.click(document.querySelector("[data-scene-list] [data-scene-add]")!);
+  fireEvent.click(screen.getByRole("dialog").querySelector(`[data-add-target="${id}"]`)!);
+}
 export const rowNames = () => [...document.querySelectorAll(".scene-list-row strong")].map((name) => name.textContent);
 
 export async function openScene(sceneKey: string) {
   const store = createEditorStore();
   const view = renderDashboard(<Harness sceneKey={sceneKey} ownStore={store} />);
   await waitFor(() => {
-    expect(row("41")).toHaveAttribute("tabindex", "0");
+    expect(row("41")).toBeInTheDocument();
     expect(row("41")).not.toHaveClass("is-disabled");
     expect(server.reads).toContain("/overlays");
     expect(document.querySelector<HTMLElement>("[data-scene-stage]")!.style.aspectRatio)
@@ -185,8 +197,8 @@ export function pointer(type: string, element: HTMLElement, clientX: number, cli
 }
 /** Ohne Einrasten (Alt), damit die Zahlen stimmen. */
 export function drag(id: string, [dx, dy]: [number, number], end = true): void {
-  // Was hier aus ist, steht erst auf der Bühne, wenn es gewählt ist.
-  if (!target(id)) fireEvent.click(row(id)!);
+  // Was hier aus ist, steht nur auf der Bühne, solange seine Zeile den Fokus hat.
+  if (!target(id)) act(() => row(id)!.focus());
   pointer("pointerdown", target(id)!, 200, 200);
   pointer("pointermove", target(id)!, 200 + dx, 200 + dy);
   if (end) pointer("pointerup", target(id)!, 200 + dx, 200 + dy);

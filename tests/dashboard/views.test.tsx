@@ -6,6 +6,7 @@ import { useViewHistory } from "../../src/dashboard/shell/useViewHistory";
 import { addressFromHash, hashOf, places, viewFromHash, type ViewAddress } from "../../src/dashboard/shell/views";
 import { fakeHistory } from "./fake-history";
 import { openViewWhenReady, viewLink } from "./navigation";
+import { answerLeave } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
 const stubApi = () => vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -81,20 +82,29 @@ describe("addresses of the views", () => {
     const address = window.location.hash;
     const go = vi.spyOn(window.history, "go").mockImplementation(() => undefined);
     const unregister = registerDraft(section, { dirty: true, valid: true, save: async () => undefined, discard: () => undefined });
+    // Die Szene fragt im eigenen Dialog, der Alert-Editor wie bisher im Browser.
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
+    const asked = () => section === "alerts" ? confirm.mock.calls.length : document.querySelectorAll("dialog[data-leave-ask][open]").length;
 
-    back("/", { view: 0 });
+    act(() => back("/", { view: 0 }));
 
-    expect(confirm).toHaveBeenCalledOnce();
+    expect(asked()).toBe(1);
     expect(go).toHaveBeenCalledWith(1);
     expect(shown()).toBe(section);
     // Das Zurückgehen meldet sich selbst noch einmal und fragt dann nicht wieder.
-    back(address, { view: 1 });
-    expect(confirm).toHaveBeenCalledOnce();
+    act(() => back(address, { view: 1 }));
+    expect(asked()).toBe(1);
 
-    confirm.mockReturnValue(true);
-    back("/", { view: 0 });
+    if (section === "alerts") {
+      confirm.mockReturnValue(true);
+      back("/", { view: 0 });
+    } else {
+      // „Verwerfen“ geht denselben Schritt im Verlauf noch einmal.
+      await answerLeave("Verwerfen");
+      expect(go).toHaveBeenLastCalledWith(-1);
+      act(() => back("/", { view: 0 }));
+    }
     await waitFor(() => expect(shown()).toBe("desk"));
     unregister();
   });

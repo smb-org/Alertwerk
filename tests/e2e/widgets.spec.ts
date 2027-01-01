@@ -128,6 +128,8 @@ test("a widget is created, placed in the scene and shown from the desk", async (
   await saveScene(page);
   expect((await widgetsOf(page))[0]!.place.sw).toBe(40);
   const { place } = (await widgetsOf(page))[0]!;
+  // Hinzugefügt ist es an, soweit der Chat schon steht. Hier blendet es erst das Pult ein.
+  expect((await call(page, "POST", `/widgets/${String(created!.id)}/hide`, {})).status).toBeLessThan(300);
   await shot(page, "t6-1519-szene-gezogen");
 
   const { overlay, scenes, load, shownItems } = await openOverlay(page, context);
@@ -198,14 +200,14 @@ test("text and image: created with a picture, placed, shown from the desk and hi
   await width.fill("40");
   await width.press("Tab");
   await saveScene(page);
-  expect((await widgetsOf(page))[0]!.place.sw).toBe(40);
+  // Hinzugefügt ist es mit „Speichern“ gleich an.
+  expect((await widgetsOf(page))[0]).toMatchObject({ place: { sw: 40 }, shown_in: ["main"] });
 
   const { overlay, scenes, load, shownItems } = await openOverlay(page, context);
   const shown = overlay.locator(`#widgets [data-widget-id="${String(created!.id)}"]`);
   const [first, second] = [shown.locator("[data-widget-entry]").nth(0), shown.locator("[data-widget-entry]").nth(1)];
   await openView(page, "desk");
   const row = page.getByRole("region", { name: "Widgets" });
-  await row.getByRole("button", { name: "Einblenden: Text und Bild" }).click();
   await expect(row).toContainText("Eingeblendet seit");
   await expect(first).toBeVisible();
   await expect.poll(() => first.locator("img").evaluate((picture: HTMLImageElement) => picture.complete && picture.naturalWidth)).toBe(1);
@@ -245,8 +247,8 @@ for (const loads of [true, false]) {
     await page.reload();
     await openScene(page);
     const frame = frameOf(page, widget);
-    // Ausgeblendet steht es erst auf der Bühne, wenn es gewählt ist.
-    await rowOf(page, widget).click();
+    // Ausgeschaltet zeigt die Bühne nur seinen Umriss, eingeschaltet schon im Entwurf seinen Inhalt.
+    await rowOf(page, widget).getByRole("button", { name: /einschalten$/u }).click();
     await expect(frame).toContainText("vielleicht");
     const emote = frame.locator("img");
     if (loads) {
@@ -313,9 +315,11 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
     const row = rowOf(page, widget);
     await row.click();
     await expect(frame).toHaveClass(/is-selected/);
-    expect(await layoutOf(page)).toEqual({ sideways: [], scrollers: ["Seite"], sticking: [] });
-    expect(await edgesOf(page, [".scene-toolbar", ".scene-stage-wrap", ".scene-list"])).toMatchObject({ ".scene-toolbar": flush,
-      ".scene-stage-wrap": isWide ? { left: 0 } : flush, ".scene-list": isWide ? { right: 0 } : flush });
+    // Breit rollt nur die Liste in ihrer Spalte, schmal nur die Seite.
+    expect(await layoutOf(page)).toEqual({ sideways: [], scrollers: [isWide ? "div.scene-list-scroll" : "Seite"], sticking: [] });
+    expect(await edgesOf(page, [".scene-head", ".scene-stage-wrap", ".scene-list", "[data-scene-settings]"])).toMatchObject({
+      ".scene-head": flush, ".scene-stage-wrap": isWide ? {} : flush, ".scene-list": isWide ? { left: 0 } : flush,
+      "[data-scene-settings]": isWide ? { right: 0 } : flush });
     expect(await focusFaults(page, row)).toEqual([]);
     await expectFocusVisible(page, page.locator(`[data-scene-values="widget:${String(widget.id)}"]`));
     await expectFocusVisible(page, frame);

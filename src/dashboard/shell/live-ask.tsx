@@ -84,11 +84,15 @@ export function confirmLive(kind: LiveKind, message?: string,
   return host.ask(kind, message, plain);
 }
 
+/** Wie ein „Speichern“ ausging. `cancelled`: Die Rückfrage wurde verneint. Was scheiterte, ist schon gemeldet. */
+export type SaveResult = "saved" | "cancelled" | "failed";
+
 /** Ein „Speichern“: eine Frage, egal wie viele Schreibvorgänge `save` auslöst; jedem gibt es sein `confirmed` mit. */
-export async function saveWithLiveAsk(save: (confirmed?: true) => Promise<void>): Promise<void> {
+export async function saveWithLiveAsk(save: (confirmed?: true) => Promise<void>): Promise<SaveResult> {
   const ok = confirmLive("save");
-  if (ok !== true && !(await ok)) return;
-  await save(true);
+  if (ok !== true && !(await ok)) return "cancelled";
+  try { await save(true); } catch { return "failed"; }
+  return "saved";
 }
 
 export function LiveAsk({ channelId, channelName }: { channelId: string; channelName: string }) {

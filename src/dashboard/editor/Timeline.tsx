@@ -12,7 +12,7 @@ import { releaseFocus } from "./editor-keys";
 import { addsToSelection, selectLayer } from "./layer-actions";
 import type { EditorStore, RevealTarget } from "./store";
 import { axisDelta, axisPercent, axisSpan, axisTime, layerBars, snapTime, timelineAxis, type AxisSpan } from "./timeline-geometry";
-import { previewStartWaitMs } from "./video-clip";
+import { startPreview, usePreviewClock, waitsAtStart } from "./use-preview-clock";
 import { videoRests } from "./video-rest";
 
 const VOICE_NAMES: Record<SampleVoiceRow["kind"], string> = { sample: "Beispielstimme", announcement: "Ansage", message: "Nachricht" };
@@ -51,9 +51,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     const input = { type: previewType, state: previewState, extreme, testValues, blockTerms, audios: voiceAudios };
     return [sampleVoiceRows(scene, doc, input), previewSpeech(scene, doc, input)];
   }, [blockTerms, doc, extreme, previewState, previewType, scene, testValues, voiceAudios]);
-  // Fehlt noch eine Stimme, geht jeder Durchlauf über die Startphase (`preview-voice.ts`).
-  const voiceOpen = preview.sound && speech !== null && (speech.rejected || speech.parts.some((part) => !part.audio));
-  const waitsForStart = scene !== null && (previewStartWaitMs(scene) !== null || voiceOpen);
+  const waitsForStart = waitsAtStart(scene, speech, preview.sound);
   const voiceTimes = useMemo(() => scene ? sceneVoiceTimes(scene) : null, [scene]);
   // Dort setzen die anderen Ebenen ein; `null` ohne Stimme oder an der Grenze.
   const anchorMs = voiceTimes ? voiceTimes.anchorMs : scene?.tts ? scene.tts.start_ms + scene.tts.ms : null;
@@ -98,39 +96,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     return store.subscribeTime(follow);
   }, [scene, store, updatePlayheadDom, visibleMs]);
 
-  useEffect(() => {
-    // While the preview waits for the videos at its start, the clock holds (see AlertEditor).
-    if (!preview.playing || preview.waiting || !visibleMs) return;
-    let frame = 0;
-    let started: number | null = null;
-    if (store.getTimeSnapshot() >= visibleMs) {
-      // A shorter scene ends before the playhead: it starts again at 0 through the start phase, which also moves
-      // the videos to the new playhead (see AlertEditor).
-      store.actions.setPreview({ waiting: true });
-      store.actions.setPreviewTime(0);
-      return;
-    }
-    let initial = store.getTimeSnapshot();
-    let last = initial;
-    const tick = (time: number): void => {
-      // Somebody else set the time (a new round): the clock runs on from there.
-      if (store.getTimeSnapshot() !== last) { initial = store.getTimeSnapshot(); started = null; }
-      started ??= time;
-      // The parentheses matter: `initial + time - started` can round to just below the playhead, which reads as a new round.
-      let next = initial + (time - started);
-      if (next >= visibleMs) {
-        // A repetition that waits for the start again is restarted by AlertEditor; until then the clock holds at the end.
-        if (preview.loop && waitsForStart) next = visibleMs;
-        else if (preview.loop) next %= visibleMs;
-        else { next = visibleMs; store.actions.setPreview({ playing: false }); }
-      }
-      last = next;
-      store.actions.setPreviewTime(next);
-      if (store.getSnapshot().preview.playing) frame = requestAnimationFrame(tick);
-    };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [preview.loop, preview.playing, preview.waiting, store, visibleMs, waitsForStart]);
+  usePreviewClock(store, { playing: preview.playing, waiting: preview.waiting, loop: preview.loop, visibleMs, waitsForStart });
 
   function setPlayhead(value: number): void {
     store.actions.setPreviewTime(snapTime(value, visibleMs));
@@ -255,11 +221,7 @@ export function Timeline({ store, media, savedSceneSize }: TimelineProps) {
     <div className="timeline-head"><h3 className="sr-only">Zeitleiste</h3>
       <button type="button" className="icon-toggle" data-editor-play title={preview.playing ? "Stoppen" : "Abspielen"} onClick={() => {
         if (preview.playing) store.actions.setPreview({ playing: false });
-        else {
-          if (store.getTimeSnapshot() >= visibleMs) store.actions.setPreviewTime(0);
-          // Auch eine schon geholte Stimme muss erst spielbar sein.
-          store.actions.setPreview({ playing: true, waiting: waitsForStart || (preview.sound && Boolean(speech?.parts.length)) });
-        }
+        else startPreview(store, scene, speech);
       }}><EditorIcon name={preview.playing ? "stop" : "play"} /><span className="sr-only">{preview.playing ? "Stoppen" : "Abspielen"}</span></button>
       <label className="icon-toggle" title="Schleife"><input type="checkbox" data-preview-loop checked={preview.loop}
         onChange={(event) => store.actions.setPreview({ loop: event.currentTarget.checked })} /><EditorIcon name="loop" /><span className="sr-only">Schleife</span></label>

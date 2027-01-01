@@ -10,6 +10,7 @@ import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { registerDraft, useDraft } from "../../src/dashboard/shell/drafts";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
 import { toast } from "../../src/dashboard/shell/toast";
+import { openFromScene, answerLeave, leaveQuestion } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
 afterEach(() => {
@@ -167,7 +168,8 @@ describe("settings shell", () => {
     renderDashboard(<SettingsPage channelId="1234" />);
 
     await openSceneWhenReady();
-    fireEvent.click(await screen.findByRole("button", { name: "Öffnen" }));
+    await screen.findByLabelText("Raid in der Szene");
+    openFromScene("41");
 
     await waitFor(() => expect(viewLink("Alerts")).toHaveAttribute("aria-current", "page"));
     await waitFor(() => expect(document.body).toHaveAttribute("data-editor-open", "true"));
@@ -179,14 +181,12 @@ describe("settings shell", () => {
     renderDashboard(<SettingsPage channelId="1234" />);
 
     await openSceneWhenReady();
-    await screen.findByLabelText("Raid X %");
+    await screen.findByLabelText("Raid in der Szene");
     fireEvent.change(document.querySelector("[data-box-preset]")!, { target: { value: "9:16" } });
-    const confirm = vi.fn().mockReturnValue(false);
-    vi.stubGlobal("confirm", confirm);
+    openFromScene("41");
 
-    fireEvent.click(document.querySelector('[data-scene-open="41"]')!);
-
-    expect(confirm).toHaveBeenCalledWith("Die Szene hat ungespeicherte Änderungen. Verwerfen und wechseln?");
+    expect(leaveQuestion()).toBe("Die Szene hat ungespeicherte Änderungen");
+    await answerLeave("Abbrechen");
     expect(viewLink("Szenen")).toHaveAttribute("aria-current", "page");
     expect(viewLink("Alerts")).not.toHaveAttribute("aria-current");
     expect(document.querySelector("[data-box-preset]")).toHaveValue("9:16");

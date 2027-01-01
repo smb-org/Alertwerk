@@ -825,7 +825,7 @@ describe("overlay popover on the settings page", () => {
   it("does not show an unsaved scene size", async () => {
     renderDashboard(<SettingsPage channelId="1234" />);
     await openSceneWhenReady();
-    await screen.findByLabelText("Raid X %");
+    await screen.findByLabelText("Raid in der Szene");
     fireEvent.change(document.querySelector("[data-box-preset]")!, { target: { value: "9:16" } });
     expect(document.querySelector("[data-obs-size]")).toHaveTextContent("1080 × 1920");
     expect(await openPopover()).toHaveTextContent("Breite × Höhe: 1920 × 1080 px.");

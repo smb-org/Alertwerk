@@ -5,7 +5,7 @@ import type { WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
 import { openScene, openView } from "./navigation";
 import { intoFirstScene, placeTopfi, placeWidget, showWidget, switchAlert } from "./scene-content";
-import { saveScene } from "./scene-controls";
+import { addToScene, removeFromScene, saveScene } from "./scene-controls";
 import { settingsPath, type E2ESession } from "./session";
 
 const origin = `http://localhost:${process.env.E2E_PORT ?? 22175}`;
@@ -238,7 +238,7 @@ test("Umbau in einem Schritt: im Overlay passiert nichts, bis „Speichern“ al
     const main = await mainScene(page);
     const start = overlay.received.length;
     // Vier Änderungen: ein Widget einblenden, eines verschieben, Topfi verschieben, einen Alert ausschalten.
-    await eye(page, `Umbau Neu in ${main.name} einblenden`).click();
+    await eye(page, `Umbau Neu in ${main.name} einschalten`).click();
     await setNumber(page, `widget:${String(moved.id)}`, `widget:${String(moved.id)}`, "50");
     await setNumber(page, "topfi", "topfi", "10");
     await rowOf(page, String(alertId)).locator("button[aria-pressed]").click();
@@ -325,11 +325,10 @@ test("in einer zweiten Szene kommt ein Widget dazu und eines geht, mit einem Spe
     let writes = 0;
     page.on("request", (request) => { if (request.method() === "PUT") writes += 1; });
     const start = further.received.length;
-    await page.getByRole("button", { name: `Hinzufügen: ${added.name}` }).click();
-    await eye(page, `${added.name} in Umbau Zweite einblenden`).click();
-    await rowOf(page, `widget:${String(leaving.id)}`).click();
-    await page.getByRole("button", { name: `Herausnehmen: ${leaving.name}` }).click();
-    await expect(page.locator(`[data-away-id="widget:${String(leaving.id)}"]`)).toContainText("wird herausgenommen");
+    await addToScene(page, added.name);
+    await expect(eye(page, `${added.name} in Umbau Zweite ausschalten`)).toHaveAttribute("aria-pressed", "true");
+    await removeFromScene(page, leaving.name);
+    await expect(rowOf(page, `widget:${String(leaving.id)}`)).toContainText("wird entfernt");
     expect(writes).toBe(0);
     expect(further.received.slice(start)).toEqual([]);
 
@@ -343,7 +342,7 @@ test("in einer zweiten Szene kommt ein Widget dazu und eines geht, mit einem Spe
     await expect(widgetOn(main.overlay, added.id)).toHaveCount(0);
     expect(await placeX(page, leaving.id, scene.key)).toBeUndefined();
     expect(await placeX(page, added.id, scene.key)).not.toBeUndefined();
-    await expect(page.locator(`[data-away-id="widget:${String(leaving.id)}"]`)).toContainText("Widget");
+    await expect(rowOf(page, `widget:${String(leaving.id)}`)).toHaveCount(0);
   } finally {
     await removeSceneContent(page);
   }

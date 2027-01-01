@@ -1,4 +1,4 @@
-/** Format, Breite und Höhe der gezeigten Szene im Kopf des Editors. */
+/** Format, Breite und Höhe der gezeigten Szene in ihren Einstellungen. */
 import { useState } from "react";
 import { CUSTOM_PRESET, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, presetOf, SIZE_PRESETS } from "../../shared/overlays";
 import type { CanvasSize } from "../../shared/types";
@@ -40,25 +40,22 @@ export function SceneSize({ size: { w, h }, isDisabled, onChange }: {
     toast(`Breite und Höhe müssen zwischen ${String(OVERLAY_SIZE_MIN)} und ${String(OVERLAY_SIZE_MAX)} Pixeln liegen.`, "error");
   }
 
-  return <div className="box-settings scene-box-settings" data-box-settings>
-    <div className="seg" role="group" aria-label="Format">
-      {[...Object.keys(SIZE_PRESETS), CUSTOM_PRESET].map((item) => <button key={item} type="button" data-box-segment={item} disabled={isDisabled}
-        aria-pressed={preset === item} onClick={() => choose(item)}>{item === CUSTOM_PRESET ? "Eigene" : item}</button>)}
-    </div>
-    <label className="seg-fallback">Format<select data-box-preset value={preset} disabled={isDisabled} onChange={(event) => choose(event.currentTarget.value)}>
+  return <div className="scene-size-fields" data-box-settings>
+    <label className="scene-size-format">Format<select data-box-preset value={preset} disabled={isDisabled} onChange={(event) => choose(event.currentTarget.value)}>
       {Object.keys(SIZE_PRESETS).map((item) => <option key={item}>{item}</option>)}
       <option value={CUSTOM_PRESET}>Benutzerdefiniert</option>
     </select></label>
-    <div data-custom-size hidden={preset !== CUSTOM_PRESET}>
+    <div className="scene-size-custom" data-custom-size hidden={preset !== CUSTOM_PRESET}>
       {([["w", "Breite", width], ["h", "Höhe", height]] as const).map(([field, label, value]) => <label key={field}>{label}
         <input type="number" min={OVERLAY_SIZE_MIN} max={OVERLAY_SIZE_MAX} value={value} disabled={isDisabled}
           {...{ [field === "w" ? "data-box-width" : "data-box-height"]: true }}
           onChange={(event) => type(field, event.currentTarget.value)} onBlur={() => commit(field)} /></label>)}
     </div>
-    <label className="box-obs-size"><span className="sr-only">OBS-Quellgröße</span><span data-obs-size>{shown}</span></label>
-    <button type="button" className="btn-small" data-copy-size title="Browserquelle in OBS auf genau diese Größe stellen."
-      aria-label="OBS-Quellgröße kopieren" onClick={() => {
-        void copyText(shown, { success: "OBS-Quellgröße kopiert.", failure: "Kopieren ist in diesem Browser nicht verfügbar." });
-      }}>Größe kopieren</button>
+    <div className="scene-settings-row"><span className="sr-only">OBS-Quellgröße</span>
+      <span className="scene-size-shown"><b data-obs-size>{shown}</b> Pixel</span>
+      <button type="button" className="scene-link" data-copy-size title="Browserquelle in OBS auf genau diese Größe stellen."
+        aria-label="OBS-Quellgröße kopieren" onClick={() => {
+          void copyText(shown, { success: "OBS-Quellgröße kopiert.", failure: "Kopieren ist in diesem Browser nicht verfügbar." });
+        }}>Größe kopieren</button></div>
   </div>;
 }

@@ -96,7 +96,7 @@ for (const { width, height } of viewports) {
       const box = element.getBoundingClientRect();
       const left = (selector: string) => element.querySelector(selector)!.getBoundingClientRect();
       const title = left(".scene-list-title strong");
-      const actions = left(".scene-open");
+      const actions = left(".scene-row-remove");
       return { box, iconLeft: left(".scene-eye svg").left, titleLeft: title.left, actionsRight: actions.right, actionsBottom: actions.bottom, titleTop: title.top - box.top,
         heading: document.querySelector(".scene-list-head h2")!.getBoundingClientRect().left };
     });
@@ -116,7 +116,7 @@ for (const { width, height } of viewports) {
     expect(after.box.bottom - after.actionsBottom, "unten").toBeGreaterThanOrEqual(4);
     // 64.84 muss in die Zahlenfelder passen (Topfi-Zeile).
     await page.locator('.scene-list-row[data-target-id="topfi"]').click();
-    const clipped = await page.locator(".scene-values input").evaluateAll((inputs: HTMLInputElement[]) =>
+    const clipped = await page.locator(".scene-values-fields input").evaluateAll((inputs: HTMLInputElement[]) =>
       inputs.filter((input) => input.scrollWidth > input.clientWidth).length);
     expect(clipped, "Zahlenfelder abgeschnitten").toBe(0);
   });

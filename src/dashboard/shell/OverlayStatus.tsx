@@ -9,10 +9,13 @@ import { Icon } from "./icons";
 
 interface OverlayWarningProps {
   channelId: string;
-  /** Wechselt zu "Verbindung und Status" und meldet, ob der Bereich gewechselt wurde. */
-  onOpenConnection: () => boolean;
-  /** Wechselt zur Liste der Szenen und meldet, ob der Bereich gewechselt wurde. */
-  onOpenScenes: () => boolean;
+  /**
+   * Wechselt zu "Verbindung und Status" und meldet, ob sofort gewechselt wurde. `then` läuft mit dem Wechsel, auch wenn
+   * er erst nach einer Rückfrage kommt.
+   */
+  onOpenConnection: (then: () => void) => boolean;
+  /** Dasselbe für die Liste der Szenen. */
+  onOpenScenes: (then: () => void) => boolean;
   /** Zahl der Szenen; ab zwei hat jede ihre eigene Adresse. */
   sceneCount?: number;
   /** Eine Seite ist offen, kann aber nicht abspielen. */
@@ -133,7 +136,8 @@ function OverlayWarning({ channelId, onOpenConnection, onOpenScenes, sceneCount 
       {problem ? hints.map((hint) => <p key={hint}>{hint}</p>) : sceneCount > 1 ? <>
         <p>Jede Szene hat ihre eigene Adresse.</p>
         <a className="overlay-scenes" href={hashOf("scene")} onClick={(event) => followView(event, () => {
-          if (onOpenScenes()) setOpen(false);
+          const close = () => setOpen(false);
+          if (onOpenScenes(close)) close();
         })}>Zu den Szenen</a>
       </> : <>
         <OverlayUrlAction channelId={channelId} onActionReplaced={() => {
@@ -143,7 +147,8 @@ function OverlayWarning({ channelId, onOpenConnection, onOpenScenes, sceneCount 
       </>}
       <a href="#kanal/verbindung" onClick={(event) => {
         event.preventDefault();
-        if (onOpenConnection()) setOpen(false);
+        const close = () => setOpen(false);
+        if (onOpenConnection(close)) close();
       }}>Verbindung und Status</a>
     </div>}
   </>;

@@ -8,11 +8,11 @@ import type { OverlayInfo } from "../../src/shared/overlays";
 import type { WidgetPlace, WidgetView } from "../../src/shared/widgets";
 import { fakeHistory } from "./fake-history";
 import { openView, openViewWhenReady, viewLink } from "./navigation";
-import { sceneAlert } from "./scene-test-utils";
+import { answerLeave, leaveQuestion, sceneAlert, openFromScene } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
 const goneText = "Diese Szene gibt es nicht mehr.";
-const question = "„Gaming“ hat ungespeicherte Änderungen. Verwerfen und wechseln?";
+const question = "Gaming hat ungespeicherte Änderungen";
 const main: OverlayInfo = { key: "main", record_id: null, revision: null, name: "Gaming", w: 1920, h: 1080,
   url: "https://x.test/o/main", alerts: 1, widgets: 1, topfi: true, connected: 0 };
 const irl: OverlayInfo = { ...main, key: "irl", record_id: "rec-irl", revision: 1, name: "IRL", w: 1080, h: 1920,
@@ -20,7 +20,7 @@ const irl: OverlayInfo = { ...main, key: "irl", record_id: "rec-irl", revision: 
 const inScene = (overlay: string, place: WidgetPlace = { x: 10, y: 20, sw: 20 }) => ({ overlay, place });
 const widget = (places: WidgetView["places"]): WidgetView => ({ id: 7, record_id: "record-a", revision: 3, kind: "hot_words",
   name: "Wortliste", settings: { ...defaultHotWordsSettings() }, place: { x: 10, y: 20, sw: 20 }, places,
-  shown_in: places.some(({ overlay }) => overlay === "main") ? ["main"] : [], live: null,
+  shown_in: places.map(({ overlay }) => overlay), live: null,
   chat: "ok", overlay_outdated: false, overlay_denied: false, content_print: "abdruck", address_host: null, address_revision: null });
 
 /** Der Kanal, wie ihn der Server kennt. */
@@ -86,11 +86,13 @@ function open(address: string) {
   return { browser, ...renderDashboard(<SettingsPage channelId="1234" />) };
 }
 
+const chosen = () => document.querySelector('.scene-list-row[aria-current="true"]');
+
 describe("Adresse einer Szene", () => {
   it("öffnet diese Szene in ihrer Größe, mit Zurück und Vorwärts", async () => {
     const { browser } = open("#szenen/irl");
     await shows("1080 / 1920");
-    expect(screen.getByRole("heading", { name: "IRL" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "IRL", level: 1 })).toBeInTheDocument();
     expect(viewLink("Szenen")).toHaveAttribute("aria-current", "page");
     await browser.type("#szenen/main");
     await shows("1920 / 1080");
@@ -112,16 +114,17 @@ describe("Adresse einer Szene", () => {
     expect(screen.getByRole("button", { name: "URL kopieren" })).toBeInTheDocument();
   });
 
-  it("beginnt jede Szene ohne Auswahl und „nur diesen zeigen“ der vorigen", async () => {
+  it("beginnt jede Szene ohne Auswahl und ohne „Nur Gewähltes“ der vorigen", async () => {
     const { browser } = open("#szenen/main");
     await shows("1920 / 1080");
     fireEvent.click(row("widget:7"));
-    fireEvent.click(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" }));
+    fireEvent.click(screen.getByRole("button", { name: "Nur Gewähltes" }));
     expect(target("41")).toBeNull();
     await browser.type("#szenen/irl");
     await shows("1080 / 1920");
-    expect(row("41")).toHaveAttribute("aria-current", "true");
-    expect(screen.getByRole("button", { name: "Im Editor nur diesen zeigen" })).toBeInTheDocument();
+    expect(chosen()).toBeNull();
+    expect(target("41")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Nur Gewähltes" })).toHaveAttribute("aria-pressed", "false");
   });
 });
 
@@ -208,46 +211,43 @@ describe("Ungespeicherte Größe der ersten Szene", () => {
     await browser.type("#szenen/main");
     await shows("1920 / 1080");
     fireEvent.change(sizeField()!, { target: { value: "9:16" } });
-    const confirm = vi.fn(() => false);
-    vi.stubGlobal("confirm", confirm);
-    const stays = () => {
-      expect(confirm).toHaveBeenLastCalledWith(question);
+    const stays = async () => {
+      expect(leaveQuestion()).toBe(question);
       expect(window.location.hash).toBe("#szenen/main");
       expect(sizeField()).toHaveValue("9:16");
+      await answerLeave("Abbrechen");
+      expect(leaveQuestion()).toBeNull();
     };
     await browser.go(-1);
-    stays();
+    await stays();
     await browser.go(-2);
-    stays();
+    await stays();
     await browser.type("#szenen/irl");
-    stays();
+    await stays();
     openView("Szenen");
-    stays();
-    expect(confirm).toHaveBeenCalledTimes(4);
+    await stays();
 
-    confirm.mockReturnValue(true);
     await browser.type("#szenen/irl");
+    await answerLeave("Verwerfen");
     await shows("1080 / 1920");
-    // Die bestätigte Rückfrage verwirft den Entwurf; der nächste Wechsel fragt nicht noch einmal.
+    // „Verwerfen“ nimmt den Entwurf mit; der nächste Wechsel fragt nicht noch einmal.
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
     await browser.type("#szenen/main");
     await shows("1920 / 1080");
     expect(sizeField()).toHaveValue("16:9");
-    expect(confirm).toHaveBeenCalledTimes(5);
+    expect(leaveQuestion()).toBeNull();
   });
 });
 
 describe("Frage beim Verlassen", () => {
-  it.each([["beim Öffnen eines Alerts", () => fireEvent.click(document.querySelector('[data-scene-open="41"]')!)],
+  it.each([["beim Öffnen eines Alerts", () => openFromScene("41")],
     ["beim Wechsel an einen anderen Ort", () => openView("Regeln")]])("nennt die Szene %s", async (_name, leave) => {
     open("#szenen/main");
     await shows("1920 / 1080");
     fireEvent.click(row("41"));
     fireEvent.keyDown(target("41")!, { key: "ArrowRight" });
-    const confirm = vi.fn(() => false);
-    vi.stubGlobal("confirm", confirm);
     leave();
-    expect(confirm.mock.calls).toEqual([[question]]);
+    expect(leaveQuestion()).toBe(question);
     expect(window.location.hash).toBe("#szenen/main");
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
   });
@@ -268,20 +268,20 @@ describe("Sprünge in die Szenen", () => {
     await waitFor(() => expect(target("widget:7")).toHaveFocus());
   });
 
-  it("führt ein Widget ohne Platz in die erste Szene auf seine Zeile", async () => {
+  it("führt ein Widget ohne Platz in die erste Szene auf seinen Eintrag im Fenster „Hinzufügen“", async () => {
     widgets = [widget([])];
     open("#live");
     fireEvent.click(await screen.findByRole("button", { name: "In einer Szene platzieren" }));
     expect(window.location.hash).toBe("#szenen/main");
     await shows("1920 / 1080");
-    // Dort steht es unter „Nicht in dieser Szene“; auf der Zeile, nicht auf „Hinzufügen“.
-    await waitFor(() => expect(document.querySelector('[data-away-id="widget:7"]')).toHaveFocus());
+    // Dort liegt es nicht: Das Fenster „Hinzufügen“ ist auf ihm offen, hinzu kommt es erst mit dem Klick.
+    await waitFor(() => expect(screen.getByRole("dialog").querySelector('[data-add-target="widget:7"]')).toHaveFocus());
     expect(puts).toEqual([]);
   });
 
   it.each([
     { what: "auf seinen Rahmen", places: [inScene("irl")], from: "Widgets", name: "In IRL platzieren", at: '[data-scene-stage] [data-scene-id="widget:7"]' },
-    { what: "auf seine Zeile", places: [], from: "Pult", name: "In einer Szene platzieren", at: '[data-away-id="widget:7"]' }
+    { what: "auf seinen Eintrag", places: [], from: "Pult", name: "In einer Szene platzieren", at: '[data-add-target="widget:7"]' }
   ])("führt auch dann $what, wenn zuletzt die Liste der Szenen zu sehen war", async ({ places, from, name, at }) => {
     widgets = [widget(places)];
     open("#szenen");
@@ -348,6 +348,7 @@ describe("Sprünge in die Szenen", () => {
       await waitFor(() => expect(puts).toHaveLength(1));
       // Solange gespeichert wird, ist der Editor gesperrt; das Hinzufügen folgt danach.
       openView("Widgets");
+      await answerLeave("Verwerfen");
       await add("Gaming");
       await pause(30);
       expect(target("widget:7")).toBeNull();
@@ -372,6 +373,7 @@ describe("Sprünge in die Szenen", () => {
       await waitFor(() => expect(puts).toHaveLength(1));
       // Der Auftrag wartet am gesperrten Editor; bis dahin wird die Nummer neu vergeben.
       openView("Widgets");
+      await answerLeave("Verwerfen");
       await add("Gaming");
       widgets = now;
       await act(() => client.invalidateQueries({ queryKey: keys.widgets("1234") }));
@@ -379,11 +381,8 @@ describe("Sprünge in die Szenen", () => {
       await shows("1920 / 1080");
       expect(await screen.findByText("Das Widget gibt es nicht mehr.")).toBeInTheDocument();
       await pause(30);
-      expect(row("41")).toHaveAttribute("aria-current", "true");
-      if (now.length > 0) {
-        expect(row("widget:7")).not.toHaveAttribute("aria-current");
-        expect(target("widget:7")).not.toHaveFocus();
-      }
+      expect(chosen()).toBeNull();
+      if (now.length > 0) expect(target("widget:7")).not.toHaveFocus();
     });
 
     it("wählt nur, wenn das Widget inzwischen doch dort liegt", async () => {
@@ -398,10 +397,9 @@ describe("Sprünge in die Szenen", () => {
   });
 
   describe("aus der Szene zu den Einstellungen eines Widgets", () => {
-    const second: WidgetView = { ...widget([]), id: 8, record_id: "record-b", name: "Banner", places: [] };
+    const second: WidgetView = { ...widget([inScene("main")]), id: 8, record_id: "record-b", name: "Banner" };
     const nameField = () => document.querySelector<HTMLInputElement>('[data-panel="widgets"] [data-widget-name]');
     const heading = () => document.querySelector('[data-panel="widgets"] .wg-widget h2');
-    const pencil = (name: string) => screen.findByRole("button", { name: `${name} bearbeiten` });
     const frame = () => target("widget:7")!;
     async function openScene7() {
       widgets = [widget([inScene("main")]), second];
@@ -411,19 +409,31 @@ describe("Sprünge in die Szenen", () => {
       return opened;
     }
 
-    it.each([["in dieser Szene", "Wortliste"], ["nicht in dieser Szene", "Banner"]])(
-      "öffnet mit dem Stift eines Widgets %s seine Seite, und „Zurück“ führt in die Szene", async (_, name) => {
-        const { browser } = await openScene7();
-        const button = await pencil(name);
-        expect(button).toHaveAttribute("title", `${name} bearbeiten`);
-        fireEvent.click(button);
-        expect(window.location.hash).toBe("#widgets");
-        await waitFor(() => expect(heading()).toHaveTextContent(name));
-        expect(nameField()).toHaveValue(name);
-        await browser.go(-1);
-        expect(window.location.hash).toBe("#szenen/main");
-        await shows("1920 / 1080");
-      });
+    it("öffnet rechts die Seite des gewählten Widgets, und „Zurück“ führt in die Szene", async () => {
+      const { browser } = await openScene7();
+      openFromScene("widget:8");
+      expect(window.location.hash).toBe("#widgets");
+      await waitFor(() => expect(heading()).toHaveTextContent("Banner"));
+      expect(nameField()).toHaveValue("Banner");
+      await browser.go(-1);
+      expect(window.location.hash).toBe("#szenen/main");
+      await shows("1920 / 1080");
+    });
+
+    it("geht auch von rechts zu „Widgets“, mit ungespeichertem Entwurf nur nach der Rückfrage", async () => {
+      await openScene7();
+      fireEvent.click(row("widget:7"));
+      fireEvent.keyDown(frame(), { key: "ArrowRight" });
+      const way = () => screen.getByRole("button", { name: "Unter „Widgets“ einstellen" });
+      fireEvent.click(way());
+      expect(leaveQuestion()).toBe(question);
+      expect(window.location.hash).toBe("#szenen/main");
+      await answerLeave("Abbrechen");
+      fireEvent.click(way());
+      await answerLeave("Verwerfen");
+      expect(window.location.hash).toBe("#widgets");
+      await waitFor(() => expect(nameField()).toHaveValue("Wortliste"));
+    });
 
     it("öffnet bei Alt+Doppelklick nichts: Schnelles Alt+Klicken wechselt nur durch", async () => {
       await openScene7();
@@ -443,13 +453,12 @@ describe("Sprünge in die Szenen", () => {
     });
 
     it("bleibt stehen, wenn man die Rückfrage zum Entwurf der Szene abbricht", async () => {
-      const confirm = vi.fn(() => false);
-      vi.stubGlobal("confirm", confirm);
       await openScene7();
       fireEvent.click(row("widget:7"));
-      fireEvent.keyDown(row("widget:7"), { key: "ArrowRight" });
-      fireEvent.click(await pencil("Wortliste"));
-      expect(confirm.mock.calls).toEqual([[question]]);
+      fireEvent.keyDown(frame(), { key: "ArrowRight" });
+      openFromScene("widget:7");
+      expect(leaveQuestion()).toBe(question);
+      await answerLeave("Abbrechen");
       expect(window.location.hash).toBe("#szenen/main");
       expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
     });
@@ -458,17 +467,17 @@ describe("Sprünge in die Szenen", () => {
       const confirm = vi.fn(() => false);
       vi.stubGlobal("confirm", confirm);
       const { browser } = await openScene7();
-      fireEvent.click(await pencil("Banner"));
+      openFromScene("widget:8");
       await waitFor(() => expect(nameField()).toHaveValue("Banner"));
       fireEvent.change(nameField()!, { target: { value: "Getippt" } });
       await browser.type("#szenen/main");
-      fireEvent.click(await pencil("Wortliste"));
+      openFromScene("widget:7");
       await waitFor(() => expect(confirm.mock.calls).toEqual([["„Banner“ hat ungespeicherte Änderungen. Trotzdem das Widget wechseln?"]]));
       expect(window.location.hash).toBe("#widgets");
       expect(nameField()).toHaveValue("Getippt");
       // Dasselbe Widget: keine Frage, die Eingabe steht noch.
       await browser.type("#szenen/main");
-      fireEvent.click(await pencil("Banner"));
+      openFromScene("widget:8");
       await pause(30);
       expect(confirm).toHaveBeenCalledTimes(1);
       expect(nameField()).toHaveValue("Getippt");
@@ -517,7 +526,7 @@ describe("Sprünge in die Szenen", () => {
     await shows("1080 / 1920");
     await browser.go(-1);
     await shows("1920 / 1080");
-    expect(row("41")).toHaveAttribute("aria-current", "true");
+    expect(chosen()).toBeNull();
     expect(target("widget:7")).not.toHaveFocus();
   });
 

@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { movePlaces, selectionText, toggleAlert } from "../../src/dashboard/scenes/scene-selection";
+import { extendSelection, movePlaces, selectionText, toggleAlert } from "../../src/dashboard/scenes/scene-selection";
 import { dragTogether } from "../../src/editor";
 
 describe("Auswahl", () => {
+  it("wächst mit Umschalt und Pfeil und schrumpft auf dem Rückweg", () => {
+    expect(extendSelection([41], 41, 42)).toEqual([41, 42]);
+    expect(extendSelection([41, 42], 42, 43)).toEqual([41, 42, 43]);
+    expect(extendSelection([41, 42, 43], 43, 42)).toEqual([41, 42]);
+    // Von einer nur fokussierten Zeile aus kommen beide dazu; ein Widget oder Topfi bleibt nicht dabei.
+    expect(extendSelection([], 41, 42)).toEqual([41, 42]);
+    expect(extendSelection(["topfi"], 41, 42)).toEqual([41, 42]);
+  });
+
   it("nimmt einen Alert dazu und wieder heraus; der zuletzt gewählte steht hinten", () => {
     expect(toggleAlert([41], 42)).toEqual([41, 42]);
     expect(toggleAlert([41, 42, 43], 42)).toEqual([41, 43]);

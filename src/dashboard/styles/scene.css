@@ -1,27 +1,152 @@
-/* Szene: Leinwand in der Mitte, Platzierungen daneben. */
-.scene-overview{--scene-height:calc(100dvh - 224px);position:relative;display:grid;grid-template-rows:auto auto 20px auto;align-content:start;gap:8px;min-width:0}
-@media(max-height:800px){.scene-overview{--scene-height:calc(100dvh - 211px)}}
-/* Der Kopf ist 1px höher als die Überschrift allein; ohne das rollte die Seite um diesen Pixel. */
-@media(max-height:800px) and (min-width:900px){.scene-overview .scene-head{margin-bottom:-1px}}
-.scene-overview .panel-title{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* Kopf: links der Weg zurück und der Name, rechts die Adresse und das Löschen. */
-.scene-head{position:relative;z-index:3;display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;min-width:0;min-height:32px}
-.scene-head-name{display:flex;flex:1 1 0;align-items:center;gap:12px;min-width:min(100%,360px)}
-.scene-back{display:inline-flex;flex:none;align-items:center;height:32px;color:var(--color-muted);font-size:13px;font-weight:600;text-decoration:underline;text-underline-offset:4px}
-.scene-back:hover{color:var(--color-ink)}
-.scene-head button{flex:none;height:32px;min-height:32px;padding:0 8px;border-color:transparent;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
-.scene-head button:hover:not(:disabled){background:var(--color-raised)}
-.scene-head button:disabled{color:var(--color-muted)}
-.scene-head .scene-delete:not(:disabled){color:var(--color-danger)}
-.scene-head-actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-left:auto}
-.scene-head-reason{color:var(--color-muted);font-size:12px}
-.scene-rename{display:flex;flex:0 1 560px;align-items:center;gap:8px;min-width:0}
-.scene-rename input{box-sizing:border-box;flex:1 1 0;min-width:0;height:32px;min-height:32px;padding:0 10px;font-size:14px}
+/* Szenen-Editor: Liste, Bühne und Einstellungen. Wie viele Spalten passen, steht in `data-columns` (scene-columns.ts). */
+/* Ab zwei Spalten füllt der Editor das Fenster: Die Seite rollt nie, jede Seitenspalte für sich. */
+.app-shell:has([data-panel=scene]:not([hidden])>.scene-overview:not([data-columns="1"])){display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);height:100dvh;min-height:0}
+.app-shell:has([data-panel=scene]:not([hidden])>.scene-overview:not([data-columns="1"])) .workspace-main{min-height:0;padding:0 10px 10px}
+.workspace-main:has([data-panel=scene]:not([hidden])>.scene-overview:not([data-columns="1"])) :is(.section-layout,.sections,#composition-editor,[data-panel=scene]){display:block;height:100%}
+.scene-overview{display:flex;flex-direction:column;min-width:0}
+.scene-overview:not([data-columns="1"]){height:100%}
+
+/* Kopf: links der Weg zurück und der Name, rechts, was für den ganzen Editor gilt. */
+.scene-head{display:flex;flex:none;align-items:center;gap:8px;box-sizing:border-box;min-width:0;min-height:52px;padding:0 0 0 10px}
+.scene-head>.icon{flex:none;color:var(--color-muted)}
+.scene-back{display:inline-flex;flex:none;align-items:center;height:36px;margin-right:8px;padding:0 8px;border-radius:var(--r-ctl);color:var(--color-muted);font-size:13px;font-weight:600;text-decoration:none}
+.scene-back:hover{background:var(--color-raised);color:var(--color-ink)}
+.app-shell .scene-head .panel-title{flex:1;min-width:0;margin:0;overflow:hidden;font-size:18px;font-weight:700;line-height:28px;letter-spacing:0;text-overflow:ellipsis;white-space:nowrap}
+.scene-show-saved{flex:none;height:36px;min-height:36px;padding:0 12px;border-color:transparent;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
+.scene-show-saved[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
+.scene-show-saved:disabled{border-color:transparent;color:var(--color-muted)}
+
+/* Spalten */
+.scene-view{display:flex;flex:1;gap:10px;min-width:0;min-height:0}
+/* Mit Bezug für Absolutes darin: Sonst verlängern verborgene Texte weit unten in der Liste die Seite. */
+.scene-column{position:relative;box-sizing:border-box;display:flex;flex-direction:column;min-width:0;min-height:0;border-radius:var(--r-panel);background:var(--color-deck)}
+.scene-column[hidden]{display:none}
+.scene-list{--row-bleed:8px;flex:0 0 256px;padding:8px 14px 0}
+.scene-settings-column{flex:0 0 280px;padding:0 14px 12px;overflow-y:auto}
+.scene-overview:not([data-columns="1"]) .scene-list-scroll{position:relative;flex:1;min-height:0;overflow-y:auto;margin-inline:-14px;padding:0 14px 12px}
+@media(min-width:1100px) and (max-width:1279px){.scene-list{flex-basis:224px}.scene-list .scene-list-head{gap:4px}.scene-list .scene-add{gap:4px;padding:0 8px}.scene-list .scene-add .icon{display:none}.scene-settings-column{flex-basis:256px}}
+@media(min-width:1800px){.scene-list{flex-basis:288px}.scene-settings-column{flex-basis:340px}}
+
+/* Mitte: Zeile, Bühne, Zeile. Die Bühne passt in Breite und Höhe, die Zeile darunter folgt ihr. */
+.scene-middle{display:flex;flex:1;flex-direction:column;gap:8px;min-width:0;min-height:0;container:scene-middle/size}
+.scene-overview:not([data-columns="1"]) .scene-middle{z-index:1}
+.scene-bar{display:flex;flex:none;align-items:center;gap:8px;height:32px;min-width:0}
+.scene-column-toggle{display:grid;flex:none;place-items:center;width:32px;height:32px;min-height:32px;padding:0;border-color:transparent;background:transparent;color:var(--color-muted)}
+.scene-column-toggle[aria-expanded=true]{color:var(--color-ink)}
+.scene-column-toggle:hover{background:var(--color-raised)}
+.scene-status{display:flex;flex:1;align-items:center;min-width:0;font-size:13px}
+.scene-status-size{display:flex;align-items:center;gap:8px;margin:0;color:var(--color-muted);white-space:nowrap}
+.scene-status-size b{font:12px var(--font-mono)}
+.scene-state{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.scene-state[data-state=connected] .icon{color:var(--color-ev-points)}
+.scene-state i{box-sizing:border-box;width:8px;height:8px;margin:0 4px;border:1.5px solid currentColor;border-radius:50%}
+.scene-state[data-state=unknown] i{border-style:dashed}
+.scene-placement-status{display:flex;flex:1;align-items:center;gap:8px;min-width:0;max-height:32px;color:var(--color-ink);font-size:13px;font-weight:600;line-height:16px}
+.scene-placement-status>p{min-width:0;max-height:32px;margin:0;overflow:hidden}
+.scene-placement-status [data-scene-obs-note]{font-weight:400}
+.scene-placement-status button{flex:none}
+/* Der gespeicherte Stand lässt sich nur ansehen; Zeiger und Zeilen sollen weder ziehen noch warten versprechen. */
+.scene-overview[data-peek] :is(.scene-frame,.scene-topfi,.scene-widget){cursor:default}
+.scene-overview[data-peek] .scene-list-row{cursor:pointer}
+
+/* Unter der Bühne. Was nicht in die Spalte passt, fällt weg: erst die Hinweise, dann werden die Segmente zur Auswahlliste. */
+.scene-tools{display:flex;flex:none;align-items:center;gap:8px;min-width:0;height:32px}
+/* Im Alert-Editor gibt es nur die Auswahlliste. */
+.seg{display:none;align-items:center;gap:2px}
+.scene-tools .seg{display:flex}
+.seg button,.scene-solo{height:32px;min-height:32px;padding:0 10px;border-color:transparent;background:transparent;color:var(--color-muted);font-size:13px;font-weight:600;white-space:nowrap}
+.seg button:hover:not(:disabled),.scene-solo:hover{color:var(--color-ink)}
+:is(.seg button,.scene-solo)[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
+.scene-solo{flex:none}
+.scene-solo[aria-disabled=true]{cursor:not-allowed;opacity:.6}
+.scene-tools .scene-bg-control{flex:0 1 auto;min-height:32px}
+.scene-bg-name{color:var(--color-muted);font-size:13px;white-space:nowrap}
+.scene-tools .scene-bg-control label{display:block;position:relative;height:32px}
+.scene-tools .scene-bg-control label>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.scene-tools .scene-bg-control select{width:130px;height:32px}
+.scene-tools .scene-bg-control .seg-fallback{display:none}
+.scene-hints{display:none;min-width:0;margin-left:auto;color:var(--color-muted);font-size:12px;white-space:nowrap}
+.scene-tools>.scene-hints+.scene-help{margin-left:auto}
+@container scene-middle (min-width:830px){.scene-tools:not(:has(.scene-bg-name,.scene-bg-image)) .scene-hints{display:block}.scene-tools:not(:has(.scene-bg-name,.scene-bg-image))>.scene-help{margin-left:0}}
+@container scene-middle (min-width:1160px){.scene-tools .scene-hints{display:block}.scene-tools>.scene-hints+.scene-help{margin-left:0}}
+@container scene-middle (max-width:679px){
+  .scene-tools:has(.scene-bg-name,.scene-bg-image) .seg{display:none}
+  .scene-tools:has(.scene-bg-name,.scene-bg-image) .scene-bg-control .seg-fallback{display:block}
+  .scene-tools .scene-bg-name{display:none}
+}
+@container scene-middle (max-width:479px){.scene-tools .seg{display:none}.scene-tools .scene-bg-control .seg-fallback{display:block}}
+.scene-help{position:relative;flex:0 0 32px;width:32px;height:32px}
+.scene-help>summary{display:grid;width:32px;height:32px;place-items:center;border-radius:50%;color:var(--color-muted);cursor:pointer;font-size:14px;font-weight:700;list-style:none}
+.scene-help>summary::-webkit-details-marker{display:none}
+.scene-help>summary:focus-visible{outline:2px solid var(--color-signal);outline-offset:2px}
+.scene-help-popover{position:absolute;right:0;bottom:calc(100% + 8px);z-index:30;display:none;width:min(310px,calc(100vw - 32px));font-size:12px;line-height:1.45}
+.scene-help[open] .scene-help-popover{display:grid;gap:7px}
+.scene-help-popover p{margin:0}
+
+/* Textaktion, bündig mit der Textkante. */
+.scene-link{flex:none;height:36px;min-height:36px;padding:0;border:0;background:transparent;color:var(--color-ink);font-size:13px;font-weight:600;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px;white-space:nowrap}
+.scene-link:hover:not(:disabled){background:transparent;text-decoration-color:currentColor}
+.scene-link:disabled{color:var(--color-muted)}
+.scene-link.scene-delete:not(:disabled){color:var(--color-danger)}
+
+/* Einstellungen der Szene, solange nichts gewählt ist. Ihr Kopf steht fest, der Rest rollt mit der Spalte. */
+.scene-settings[hidden]{display:none}
+.scene-settings>div,.scene-chosen>div{display:grid;justify-items:start;gap:4px;min-width:0;padding:12px 0;border-top:1px solid var(--color-line)}
+.scene-chosen>.scene-chosen-group+.scene-chosen-group{border-top:1px solid var(--color-line)}
+.scene-settings>.scene-settings-head,.scene-chosen>.scene-settings-head{display:flex;align-items:center;gap:10px;height:56px;margin:0 -14px;padding:0 14px;border:0}
+.scene-settings-head+div.scene-settings-name{border-top:0}
+.scene-settings-head>.icon{flex:none;color:var(--color-muted)}
+.scene-settings-head>.ev-icon svg{width:20px;height:20px}
+.scene-settings-head>div{min-width:0}
+.scene-settings-head h2{margin:0;overflow:hidden;font-size:16px;font-weight:700;line-height:20px;text-overflow:ellipsis;white-space:nowrap}
+.scene-settings-head p{margin:0;overflow:hidden;color:var(--color-muted);font-size:12px;line-height:16px;text-overflow:ellipsis;white-space:nowrap}
+.scene-settings h3,.scene-chosen h3{margin:0;color:var(--color-muted);font-size:13px;font-weight:600;letter-spacing:0;line-height:20px;text-transform:none}
+.scene-settings-row{display:flex;flex-wrap:wrap;align-items:center;gap:0 18px;max-width:100%;min-width:0}
+.scene-settings-row>strong{min-width:0;overflow:hidden;font-size:14px;text-overflow:ellipsis;white-space:nowrap}
+.scene-settings-note{margin:0;color:var(--color-muted);font-size:13px;line-height:18px}
+.scene-settings>div:has(>.scene-settings-url),.scene-settings>div:has(>.scene-settings-url) .scene-settings-url{width:100%}
+.scene-settings-url{box-sizing:border-box;height:36px;padding:0 10px;font:13px var(--font-mono)}
+/* Gleich hoch mit und ohne Feld: Umbenennen verschiebt nichts. */
+.scene-settings>.scene-settings-name{align-content:start;min-height:92px;box-sizing:border-box;justify-items:stretch}
+.scene-settings-name .scene-settings-row{flex-wrap:nowrap}
+.scene-rename{display:flex;flex-wrap:wrap;gap:4px 8px}
+.scene-rename input{box-sizing:border-box;flex:1 0 100%;min-width:0;height:32px;min-height:32px;padding:0 10px;font-size:14px}
 .scene-rename input[aria-invalid=true]{border-color:var(--color-danger)}
-/* Die Adresse zum Markieren liegt über der Werkzeugleiste, statt sie zu schieben. */
-.scene-head-url{position:absolute;top:calc(100% + 4px);right:0;box-sizing:border-box;width:min(520px,100%);height:36px;padding:0 10px;font:13px var(--font-mono);box-shadow:var(--shadow)}
-@media(max-width:899px){.scene-back,.scene-head button,.scene-rename input,.scene-head-url{height:44px;min-height:44px}.scene-back{display:inline-flex}}
-@media(max-width:599px){.scene-head[data-renaming] .scene-back{display:none}.scene-head-name{gap:8px}.scene-head-actions{margin-left:-6px;gap:4px}.scene-head-reason{padding-left:8px}}
+.scene-rename button{height:32px;min-height:32px;padding:0 12px;font-size:13px}
+.scene-size-fields{display:grid;gap:4px;width:100%}
+.scene-size-fields label{display:grid;gap:6px;min-width:0;color:var(--color-muted);font-size:13px;font-weight:600}
+.scene-size-fields :is(select,input){box-sizing:border-box;width:100%;min-width:0;height:36px;min-height:36px}
+.scene-size-custom:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:4px}
+.scene-size-shown{color:var(--color-muted);font-size:13px;white-space:nowrap}
+.scene-size-shown b{color:var(--color-ink);font:13px var(--font-mono)}
+.scene-back-to-list{align-self:flex-start}
+/* Was hier gilt, steht zuerst; die Überschrift davon ist hell wie im Bild. */
+.scene-chosen>.scene-chosen-group{gap:8px}
+.scene-chosen h3{color:var(--color-ink)}
+.scene-chosen-switch-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 12px;width:100%;min-width:0}
+.scene-switch{display:inline-flex;align-items:center;gap:10px;height:36px;min-height:36px;padding:0;border:0;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
+.scene-switch:hover:not(:disabled){background:transparent}
+.scene-switch::before{content:"";box-sizing:border-box;width:38px;height:22px;border:1.5px solid var(--color-line-ctl);border-radius:999px;background:radial-gradient(circle at 10px 50%,var(--color-muted) 6px,transparent 6.5px)}
+.scene-switch[aria-checked=true]::before{border-color:var(--color-ink);background:radial-gradient(circle at calc(100% - 10px) 50%,var(--color-ground) 6px,transparent 6.5px) var(--color-ink)}
+.scene-switch[aria-disabled=true]{cursor:not-allowed;opacity:.5}
+.scene-chosen [aria-disabled=true].scene-link{cursor:not-allowed;color:var(--color-muted)}
+.scene-chosen a.scene-link{display:inline-flex;align-items:center}
+.scene-chosen .scene-values-fields{margin-top:0}
+.scene-gone-nowhere>.icon{margin-right:6px;vertical-align:-3px}
+.scene-chosen .scene-settings-note b{color:var(--color-ink);font-weight:700;overflow-wrap:anywhere}
+/* Die kleine Zeichnung: im Seitenverhältnis des Alerts, höchstens so hoch wie hier. */
+.scene-chosen-card{display:grid;box-sizing:border-box;width:100%;padding:8px;border-radius:var(--r-panel);background:var(--color-ground)}
+.scene-chosen-drawing{position:relative;box-sizing:border-box;width:100%;max-height:128px;overflow:hidden}
+.scene-chosen-drawing .alert-preview-canvas{position:absolute;transform-origin:top left;pointer-events:none}
+.scene-group-names{display:grid;gap:2px;width:100%;min-width:0;margin:0;padding:0;list-style:none;font-size:13px;line-height:19px}
+.scene-group-names li{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scene-group-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;max-width:100%}
+.scene-group-switch{height:36px;min-height:36px;padding:0 14px;font-size:13px;font-weight:700;white-space:nowrap}
+/* Schon so: gedämpft, aber der Fokusrahmen bleibt voll. */
+.scene-group-switch[aria-disabled=true]{cursor:not-allowed;color:var(--color-muted);background:transparent}
+.scene-settings-column :is(h2):focus{outline:none}
+.scene-settings-column :is(h2):focus-visible{outline:2px solid var(--color-signal);outline-offset:2px}
+
 /* Statt des Editors: Szene fehlt, lädt oder ließ sich nicht laden. */
 .scene-missing{display:grid;justify-items:start;gap:12px}
 .scene-missing p{margin:0}
@@ -29,66 +154,45 @@
 .scene-missing-link{display:inline-flex;align-items:center;min-height:36px;color:var(--color-ink);font-weight:600;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
 .scene-missing-link:hover{text-decoration-color:currentColor}
 @media(max-width:899px){.scene-missing-link{min-height:44px}}
-.scene-toolbar{position:relative;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;min-width:0}
-.scene-toolbar-box-row,.scene-toolbar-background-row,.scene-toolbar-actions-row{display:flex;align-items:center;gap:8px;min-width:0}
-.scene-toolbar-actions-row{margin-left:auto}
-.scene-show-saved{height:32px;min-height:32px;padding:0 10px;border-color:transparent;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
-.scene-show-saved[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
-.scene-show-saved:disabled{color:var(--color-muted)}
-/* Der gespeicherte Stand lässt sich nur ansehen; Zeiger und Zeilen sollen weder ziehen noch warten versprechen. */
-.scene-overview[data-peek] :is(.scene-frame,.scene-topfi,.scene-widget){cursor:default}
-.scene-overview[data-peek] .scene-list-row{cursor:pointer}
-.scene-box-settings{display:flex;flex-wrap:wrap;align-items:center;gap:8px;width:auto;padding:0;border:0;background:transparent}
-.scene-box-settings>label:first-child{display:flex;align-items:center;gap:8px;height:36px;color:var(--color-muted);white-space:nowrap}
-.scene-box-settings>label:first-child select{width:100px;height:32px}
-.scene-box-settings .box-obs-size{display:flex;align-items:center;height:36px;white-space:nowrap}
-.scene-box-settings .box-obs-size [data-obs-size]{min-height:0;font:13px var(--font-mono);color:var(--color-muted)}
-.scene-box-settings [data-custom-size]:not([hidden]){display:flex;align-items:center;gap:6px}
-.scene-box-settings [data-custom-size] label{display:flex;align-items:center;gap:5px;font-size:12px}
-.scene-box-settings [data-custom-size] input{width:76px;height:32px}
-.scene-toolbar .scene-box-settings>[data-copy-size]{height:32px;min-height:32px;padding:0;border:0;border-radius:0;background:transparent;font-size:13px;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px;white-space:nowrap}
-/* Format und Hintergrund als Segmente; reicht die Breite nicht, übernimmt die Auswahlliste. */
-.scene-toolbar{container-type:inline-size}
-.seg{display:none;align-items:center;gap:2px}
-.seg button{height:32px;min-height:32px;padding:0 10px;border-color:transparent;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
-.seg button[aria-pressed=true]{background:var(--color-picked);color:var(--color-picked-ink)}
-.scene-bg-name{display:none;color:var(--color-muted);font-size:13px;white-space:nowrap}
-@container (min-width:1080px){.seg{display:flex}.scene-toolbar .seg-fallback{display:none}.scene-bg-name{display:inline}}
-.scene-help{position:relative;flex:0 0 32px;width:32px;height:32px}
-.scene-help>summary{display:grid;width:32px;height:32px;place-items:center;border-radius:50%;color:var(--color-muted);cursor:pointer;font-size:14px;font-weight:700;list-style:none}
-.scene-help>summary::-webkit-details-marker{display:none}
-.scene-help-popover{position:absolute;top:calc(100% + 8px);right:0;z-index:30;display:none;width:min(310px,calc(100vw - 32px));font-size:12px;line-height:1.45}
-.scene-help[open] .scene-help-popover{display:grid;gap:7px}
-.scene-help-popover p{margin:0}
-.scene-placement-status{display:flex;align-items:center;gap:8px;height:20px;overflow:hidden;color:var(--color-muted);font-size:12px}
-.scene-placement-status:empty{visibility:hidden}
-.scene-placement-status [data-scene-obs-note]{color:var(--color-ink);white-space:nowrap}
-/* Schmal passt der Weg nach OBS nicht neben „Noch nicht gespeichert“. Die Zeile ist dort immer zweizeilig, damit nichts springt. */
-@media(max-width:699px){
-  .scene-overview{grid-template-rows:auto auto 32px auto}
-  .scene-placement-status{flex-wrap:wrap;align-content:center;height:32px;gap:0 8px;line-height:16px}
-}
 
-.scene-view{min-width:0}
-.scene-view-layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;align-items:start;gap:16px;min-width:0}
-.scene-stage-wrap{display:grid;place-items:start center;min-width:0;height:var(--scene-height);min-height:280px;container-type:size}
-.scene-stage{position:relative;width:auto;height:min(100cqh,calc(100cqw / var(--scene-ratio)));max-width:100%;overflow:hidden;background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:20px 20px;background-position:0 0,10px 10px;outline:1px solid var(--color-signal);isolation:isolate}
+/* Hier und nebenan geändert. Um so viel, wie der Hinweis hoch ist, wird die Bühne kleiner: Die Seite rollt dadurch nicht. */
+.scene-conflicts{display:flex;flex:none;align-items:center;gap:8px 20px;box-sizing:border-box;min-width:0;min-height:72px;padding:6px 12px;border-radius:12px;background:var(--color-deck);font-size:13px;line-height:20px}
+.scene-conflicts-text{flex:1;min-width:0;max-height:60px;overflow-y:auto}
+.scene-conflicts-text:focus-visible{outline:2px solid var(--color-signal);outline-offset:2px}
+.scene-conflicts ul{display:flex;flex-wrap:wrap;gap:0 20px;margin:0;padding:0;list-style:none}
+.scene-conflicts li{min-width:0;overflow-wrap:anywhere}
+.scene-conflicts-actions{display:flex;flex:none;flex-wrap:wrap;gap:8px}
+.scene-conflicts button{height:36px;min-height:36px;font-size:13px}
+@container scene-middle (max-width:799px){
+  .scene-conflicts{flex-direction:column;align-items:stretch}
+  .scene-conflicts-text{flex:none}
+}
+@media(max-width:899px){.scene-conflicts button{flex:1 1 200px;height:44px;min-height:44px}}
+
+.scene-stage-wrap{display:grid;flex:0 1 calc(100cqw / var(--scene-ratio));place-items:start center;min-width:0;min-height:0;container-type:size}
+.scene-stage{position:relative;width:auto;height:min(100cqh,calc(100cqw / var(--scene-ratio)));max-width:100%;overflow:hidden;background-color:var(--color-deck);background-image:linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%),linear-gradient(45deg,var(--color-raised) 25%,transparent 25%,transparent 75%,var(--color-raised) 75%);background-size:20px 20px;background-position:0 0,10px 10px;outline:1px solid var(--color-line-ctl);isolation:isolate}
 .scene-stage[data-bg=image]{background-repeat:no-repeat;background-size:100% 100%}
 .scene-frame,.scene-topfi,.scene-widget{position:absolute;box-sizing:border-box;overflow:hidden;touch-action:none;user-select:none}
-.scene-frame{border:1px dashed color-mix(in srgb,var(--color-muted) 55%,transparent);background:var(--color-scrim-soft);cursor:move}
-.scene-frame.is-outline{background:transparent}
+/* Die Farbe der Linie seines Ereignisses; ohne Regel gedämpft. */
+.scene-frame{border:1px solid currentColor;background:var(--color-scrim-soft);cursor:move}
+.scene-frame:not([data-event-kind]),.scene-frame[data-event-kind=unknown]{color:var(--color-muted)}
+.scene-frame.is-outline{background:color-mix(in srgb,currentColor 10%,transparent)}
 .scene-frame.is-selected,.scene-topfi.is-selected{outline:2px solid var(--color-signal);outline-offset:-2px}
-.scene-frame-preview{position:absolute;inset:0;width:100%;height:100%;overflow:hidden;background:transparent}
+/* Mit der Tastatur erreicht, auch ohne gewählt zu sein. */
+.scene-stage :is(.scene-frame,.scene-topfi,.scene-widget):focus-visible{outline:2px solid var(--color-signal);outline-offset:-2px}
+.scene-frame-preview{position:absolute;inset:0;color:var(--color-ink);width:100%;height:100%;overflow:hidden;background:transparent}
 .scene-frame-preview .alert-preview-canvas{position:absolute;transform-origin:top left;pointer-events:none}
 .scene-frame-name{position:absolute;z-index:10;top:3px;left:4px;max-width:calc(100% - 8px);padding:2px 5px;overflow:hidden;border-radius:8px;background:var(--color-scrim);color:var(--color-ink);font-size:11px;line-height:14px;font-weight:700;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
+.scene-frame-name>.ev-icon{margin-right:4px;vertical-align:-2px}
+.scene-frame-name>.ev-icon svg{width:14px;height:14px}
 /* Bei vielen Platzierungen trägt nur das gewählte Ziel seinen Namen, sonst verdecken sie die Leinwand. */
 .scene-stage[data-crowded] .scene-frame-name[data-scene-label]:not([data-scene-label=topfi],.is-selected){display:none}
 .scene-topfi{z-index:3;border:2px solid var(--color-ev-points);border-radius:12px;background:linear-gradient(145deg,var(--color-topfi-from),var(--color-topfi-to));color:var(--color-ink);cursor:move;container-type:inline-size}
-.scene-topfi.is-outline{border:1px dashed color-mix(in srgb,var(--color-muted) 55%,transparent);background:transparent}
+.scene-topfi.is-outline{border-width:1px;background:color-mix(in srgb,var(--color-ev-points) 10%,transparent)}
 .scene-topfi .scene-frame-name{color:var(--color-topfi-mint)}
 /* Kein border: Die Schicht darin muss genau so breit sein wie der Platz im Overlay. Die Linie liegt über der Zeichnung. */
 .scene-widget{cursor:move}
-.scene-widget::after{position:absolute;inset:0;border:1px dashed color-mix(in srgb,var(--color-muted) 55%,transparent);pointer-events:none;content:""}
+.scene-widget::after{position:absolute;inset:0;border:1px solid color-mix(in srgb,var(--color-muted) 55%,transparent);pointer-events:none;content:""}
 .scene-widget-name{display:grid;place-items:center;height:100%;padding:0 8px;background:var(--color-scrim);font-size:12px;font-weight:700;line-height:1.2;text-align:center;overflow-wrap:anywhere}
 /* Name und Host je in einer Zeile, gekürzt statt umbrochen; der Tooltip nennt sie ganz. */
 .scene-widget-page{grid-template-columns:minmax(0,1fr);align-content:center;justify-items:stretch}
@@ -96,10 +200,9 @@
 .scene-widget-page>span+span{color:var(--color-muted);font-weight:400}
 .scene-widget.is-selected{outline:none}
 .scene-widget.is-selected::after{border:2px solid var(--color-signal)}
-/* Hier ausgeschaltet und nur zu sehen, solange gewählt: Der Inhalt ist blass, Schild und Anfasser nicht. */
-.is-off>:is(.scene-frame-preview,.scene-widget-layer){opacity:.55}
-/* Neben dem Anfasser: Der Rahmen schneidet ab, das Schild kann nicht wie bei Alerts darüber liegen. */
-.scene-widget .scene-frame-name{left:22px;max-width:calc(100% - 44px)}
+/* Der Umriss eines Ausgeschalteten: nur wo es läge. */
+.scene-frame.is-ghost{border:1px dashed var(--color-ink);background:transparent}
+.scene-widget.is-ghost::after{border:1px dashed var(--color-ink)}
 .scene-widget-layer{position:absolute;top:0;left:0;transform-origin:0 0;pointer-events:none}
 /* Helle Quadrate innen in den Ecken; außen würde der Rahmen sie abschneiden. */
 .scene-resize-handle{position:absolute;z-index:12;width:14px;height:14px;min-height:0;padding:0;border:1px solid var(--color-ground);border-radius:4px;background:var(--color-ink);touch-action:none}
@@ -111,113 +214,222 @@
 .scene-guides{position:absolute;inset:0;z-index:20;pointer-events:none}
 .scene-guides .snap-guide{position:absolute;z-index:2;border-color:var(--color-signal)}
 
-/* Die Höhe der Bühne folgt dem Fenster, die Liste daneben ist so hoch wie ihr Inhalt und scrollt mit der Seite. */
-.scene-list{--row-bleed:8px;display:flex;flex-direction:column;min-width:0;padding:12px;background:var(--color-deck);border-radius:12px}
-.scene-values{display:grid;flex:none;grid-template-rows:20px 50px 36px;gap:6px;min-width:0;padding-bottom:8px;border-bottom:1px solid var(--color-line)}
-.scene-values h2{min-width:0;margin:0;overflow:hidden;font-size:15px;font-weight:700;line-height:20px;text-overflow:ellipsis;white-space:nowrap}
-.scene-values-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;min-width:0}
+.scene-values-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%;min-width:0}
 .scene-values-fields[aria-disabled=true]{opacity:.55}
-.scene-values .scene-take-out{justify-self:start;height:36px;min-height:36px;padding:0;border:0;background:transparent;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
-.scene-values-note{align-self:center;color:var(--color-muted);font-size:12px}
-/* Mehrere gewählt: dieselben drei Zeilen wie die Zahlenfelder. */
-.scene-group-info{display:grid;align-content:center;min-width:0;color:var(--color-muted);font-size:13px;line-height:20px}
-.scene-group-info span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.scene-group-info span:first-child{color:var(--color-ink)}
-.scene-group-actions{display:flex;gap:20px;min-width:0}
 .scene-number{display:grid;gap:3px;min-width:0;color:var(--color-muted);font-size:12px}
 .scene-number input{box-sizing:border-box;width:100%;min-width:0;height:32px;min-height:32px;padding:4px 8px;font:13px var(--font-mono)}
-.scene-list-head{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;min-height:36px}
-.scene-list-head h2{margin:0;font-size:13px;font-weight:600}
+.scene-list-head{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;min-height:36px;margin-bottom:4px}
+.scene-list-head h2{margin:0;font-size:13px;font-weight:600;white-space:nowrap}
 /* Der Text steht bündig mit den Zeilen; die Fläche ragt wie bei ihnen über. Der Rand hält sie von der Linie darüber frei. */
-.scene-pick-several{flex:none;height:36px;min-height:36px;margin-right:calc(-1*var(--row-bleed));padding:0 var(--row-bleed);border:0 solid transparent;border-width:4px 0;border-radius:12px;background:transparent;background-clip:padding-box;font-size:12px}
+.scene-pick-several{flex:none;height:36px;min-height:36px;margin-right:calc(-1*var(--row-bleed));padding:0 var(--row-bleed);border:0 solid transparent;border-width:4px 0;border-radius:12px;background:transparent;background-clip:padding-box;color:var(--color-muted);font-size:12px}
+.scene-pick-several:is(:hover,:focus-visible){color:var(--color-ink)}
 .scene-pick-several[aria-pressed=true]{background-color:var(--color-picked);color:var(--color-picked-ink)}
-.scene-list-rows+.scene-list-head{margin-top:8px}
+/* Alle Überschriften auf einer Kante; die der Alerts trägt „Mehrere wählen“ an ihrem rechten Rand. */
+.scene-list-group{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:32px;padding:0 var(--row-bleed)}
+[role=group]+[role=group]>.scene-list-group{margin-top:4px}
+.scene-list-group h3{margin:0;color:var(--color-muted);font-size:12px;font-weight:600;letter-spacing:0;line-height:20px;text-transform:none}
+.scene-list-group .scene-pick-several{height:32px;min-height:32px;border-width:2px 0}
+.scene-add{display:inline-flex;flex:none;align-items:center;gap:6px;height:32px;min-height:32px;padding:0 10px;font-size:13px;font-weight:600;white-space:nowrap}
+.scene-add.btn-primary{font-weight:700}
 .scene-list-rows{margin-inline:calc(-1*var(--row-bleed))}
-.scene-list-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:4px var(--row-bleed);border-radius:8px;cursor:pointer;user-select:none}
+.scene-list-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:40px;margin-bottom:2px;padding:0 var(--row-bleed);border-radius:8px;cursor:pointer;user-select:none}
 .scene-list-row:focus-visible{outline:2px solid var(--color-signal);outline-offset:-2px}
 .scene-list-row.is-disabled{cursor:wait}
 .scene-list-row.is-selected,.scene-list-row.is-selected *{color:var(--color-picked-ink)}
 .scene-list-row.is-selected{background:var(--color-picked)}
-.scene-list-row.is-off .scene-list-title strong{color:var(--color-muted)}
-.scene-list-row.is-off>.ev-icon{opacity:.5}
-.scene-list-row.is-off.is-selected .scene-list-title strong{color:var(--color-picked-ink)}
-.scene-list-rows h3{margin:0;padding:8px var(--row-bleed) 0;color:var(--color-muted);font-size:12px;font-weight:600;letter-spacing:0;line-height:20px;text-transform:none}
+.scene-list-row:is([data-state=off],[data-state=removed],[data-state=taken_out]):not(.is-selected) strong{color:var(--color-muted)}
+.scene-list-row[data-state]>.ev-icon{opacity:.5}
+.scene-list-title[data-removed] strong{text-decoration:line-through}
+/* Nebenan entfernt: Der Grund braucht die Breite, die beiden Wege stehen darunter. */
+.scene-list-row[data-state=taken_out]{flex-wrap:wrap;row-gap:0}
+.scene-list-row[data-state=taken_out] .scene-list-sub{white-space:normal}
+.scene-row-ways{display:flex;flex:0 0 100%;flex-wrap:wrap;gap:0 20px}
 .scene-list-none{margin:0;padding:6px var(--row-bleed) 10px;color:var(--color-muted);font-size:12px}
 .scene-list-title{display:grid;flex:1;min-width:0}
 .scene-list-title strong,.scene-list-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.scene-list-title strong{font-size:13px}
-.scene-list-sub{color:var(--color-muted);font-size:12px}
-/* Dass ein Alert nirgends zu sehen ist, darf nicht der Kürzung zum Opfer fallen. */
-.scene-list-wrap{white-space:normal}
-/* Ein Sperrgrund darf umbrechen. Beide Fassungen liegen übereinander, damit die Zeile beim Schalten gleich hoch bleibt. */
-.scene-list-state{display:grid;white-space:normal}
-.scene-list-state>span,.scene-list-state[data-reserve]::before{grid-area:1/1;min-width:0;overflow-wrap:anywhere}
-.scene-list-state[data-reserve]::before{visibility:hidden;content:attr(data-reserve)}
+.scene-list-title strong{font-size:13px;line-height:17px}
+.scene-list-sub{color:var(--color-muted);font-size:12px;line-height:15px}
+.scene-more{margin-left:5px;font-weight:600}
+/* In einer schmalen Spalte kürzt sich die Marke selbst, statt am Rand der Zeile abzureißen. */
+.scene-list-sub.is-marked{display:flex;align-items:center}
+.scene-list-sub>.draft-mark{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* Ein Alert verliert seinen letzten Platz: an der Zeile, rechts und gezählt über der Bühne. */
+.scene-nowhere{color:var(--color-signal)}
+.scene-nowhere>.icon{margin-right:4px;vertical-align:-2px}
+/* Die Warnung bricht um, statt gekürzt zu werden. */
+.scene-list-sub.scene-nowhere{white-space:normal}
+.scene-list-title:has(>.scene-nowhere){padding-block:4px}
+.scene-placement-status .scene-nowhere{white-space:nowrap}
+.scene-list-sub.scene-nowhere>.icon{width:13px;height:13px}
 /* Offen heißt an. Bewusst nicht in der Farbe der Auswahl: Schalten und Auswählen sind zweierlei. */
 .scene-eye{display:inline-flex;flex:none;align-items:center;justify-content:center;width:36px;height:36px;min-height:36px;margin-left:calc(-1*var(--row-bleed));padding:0;border-color:transparent;background:transparent;color:var(--color-muted)}
 .scene-eye[aria-pressed=true]{color:var(--color-ink)}
 .scene-eye[aria-disabled=true]{cursor:not-allowed;opacity:.5}
 .scene-eye svg{display:block;width:20px;height:20px}
 .scene-eye-space{flex:none;width:28px}
-.scene-legend{display:flex;flex-wrap:wrap;gap:2px 16px;margin:0;color:var(--color-muted);font-size:12px;line-height:20px}
-.scene-legend span{display:inline-flex;align-items:center;gap:6px}
-.scene-legend svg{width:16px;height:16px}
-.scene-legend span:first-child svg{color:var(--color-ink)}
-.scene-away-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:48px;padding:4px var(--row-bleed);border-radius:8px}
-.scene-away-row:focus{outline:2px solid var(--color-signal);outline-offset:-2px}
-/* Nebenan herausgenommen: Der Grund braucht die ganze Zeile, die drei Knöpfe stehen darunter. */
-.scene-away-row[data-taken-out]{flex-wrap:wrap;gap:0 20px}
-.scene-away-row[data-taken-out]>.scene-list-title{flex-basis:100%}
-.scene-away-row[data-taken-out]>.scene-open{margin-left:auto}
+/* ✕ und „Zurückholen“ am Ende der Zeile: immer da, ruhig, bis Zeile oder Knopf gemeint ist. */
+.scene-row-remove,.scene-row-restore{display:inline-flex;flex:0 0 32px;align-items:center;justify-content:center;width:32px;height:32px;min-height:32px;margin-right:-4px;padding:0;border-color:transparent;background:transparent;color:var(--color-muted)}
+.scene-row-restore{border-color:var(--color-line-ctl);color:var(--color-ink)}
+.scene-row-remove:is(:hover,:focus-visible),.scene-list-row:is(:hover,:focus-within):not(.is-selected) .scene-row-remove{color:var(--color-ink)}
+.scene-list-row.is-selected .scene-row-restore{border-color:currentColor}
+:is(.scene-row-remove,.scene-row-restore)[aria-disabled=true]{cursor:not-allowed;opacity:.5}
 .scene-list-action{display:inline-flex;flex:none;align-items:center;height:36px;min-height:36px;padding:0;border:0;background:transparent;color:var(--color-ink);font-size:13px;font-weight:600;text-decoration:underline;text-decoration-color:var(--color-muted);text-underline-offset:4px}
 .scene-list-action:hover{background:transparent;text-decoration-color:currentColor}
 .scene-list-action[aria-disabled=true]{cursor:wait;opacity:.5}
-/* Schon so: gedämpft, aber der Fokusrahmen bleibt voll. */
-.scene-list-action[data-done]{cursor:not-allowed;opacity:1;color:var(--color-muted)}
-.scene-open{display:inline-flex;flex:0 0 36px;align-items:center;justify-content:center;width:36px;height:36px;min-height:36px;padding:0;border-color:transparent;background:transparent}
-.scene-open svg{display:block;width:16px;height:16px}
-a.scene-open{box-sizing:border-box;border:1px solid transparent;border-radius:var(--r-ctl)}
-/* Die Stifte stehen immer da, ruhig, bis die Zeile oder der Stift gemeint ist. In der gewählten Zeile gilt deren Schrift. */
-.scene-open{color:var(--color-muted)}
-.scene-open:is(:hover,:focus-visible),.scene-list-row:is(:hover,:focus-within):not(.is-selected) .scene-open{color:var(--color-ink)}
 /* So breit wie das Zeichen eines Ereignisses, auch ohne Regel: Die Namen stehen untereinander. */
-.scene-list-row>.ev-icon{width:16px}
-.scene-list-tools{display:flex;flex:none;align-items:center;gap:8px;min-width:0;padding-bottom:6px}
-.scene-list-tools input{box-sizing:border-box;flex:1;min-width:0;height:36px;padding:0 10px}
-/* Feste Breite: Der Knopf wechselt seinen Text und bleibt dabei unter dem Zeiger. */
-.scene-list-tools button{flex:none;width:168px;height:36px;min-height:36px;padding:0;text-align:right;border-color:transparent;background:transparent;font-size:12px}
+.scene-list-row>.ev-icon{justify-content:center;width:16px}
+.scene-list-row:not(.is-selected)>.ev-icon:is(:not([data-event-kind]),[data-event-kind=unknown]){color:var(--color-muted)}
+.scene-list-tools{position:relative;flex:none;min-width:0;padding-bottom:6px}
+.scene-list-tools>.icon{position:absolute;top:10px;left:10px;color:var(--color-muted);pointer-events:none}
+.scene-list-tools input{box-sizing:border-box;width:100%;min-width:0;height:36px;padding:0 10px 0 34px}
 
-@media(max-width:1279px){
-  .scene-toolbar-box-row{width:100%}
-  .scene-toolbar-background-row{flex:1 1 240px}
-}
-@media(min-width:1800px){.scene-view-layout{grid-template-columns:minmax(0,1fr) 380px}}
-@media(max-width:899px),(max-height:559px){
-  .scene-view-layout{grid-template-columns:minmax(0,1fr);gap:8px}
-  .scene-stage-wrap{display:block;container-type:normal;height:auto;min-height:0}
-  .scene-stage{width:100%;height:auto;max-width:none;aspect-ratio:var(--scene-ratio)}
-  .scene-stage,.scene-frame,.scene-topfi,.scene-widget{pointer-events:auto;touch-action:pan-y}
-}
+/* Eine Spalte: Bühne, Liste, Einstellungen; nur die Seite rollt. */
+.scene-overview[data-columns="1"]{gap:8px}
+.scene-overview[data-columns="1"] .scene-head{flex-wrap:wrap;padding:0}
+.scene-overview[data-columns="1"] .scene-head .panel-title{flex:1 1 200px}
+.scene-overview[data-columns="1"] .scene-view{flex:none;flex-direction:column}
+.scene-overview[data-columns="1"] :is(.scene-middle,.scene-column){flex:none}
+.scene-overview[data-columns="1"] .scene-middle{container-type:inline-size}
+.scene-overview[data-columns="1"] .scene-settings-column{overflow:visible}
+.scene-overview[data-columns="1"] .scene-list{padding-bottom:12px}
+/* Platz für zwei Zeilen, damit „Noch nicht gespeichert“ nichts verschiebt. */
+.scene-overview[data-columns="1"] .scene-bar{height:auto;min-height:40px}
+.scene-overview[data-columns="1"] :is(.scene-placement-status,.scene-placement-status>p){max-height:none}
+.scene-overview[data-columns="1"] .scene-placement-status{line-height:20px}
+.scene-overview[data-columns="1"] .scene-stage-wrap{display:block;flex:none;container-type:normal}
+.scene-overview[data-columns="1"] .scene-stage{width:100%;height:auto;max-width:none;margin-inline:auto}
+.scene-overview[data-columns="1"] [data-tall] .scene-stage{width:min(100%,calc(70dvh * var(--scene-ratio)))}
+.scene-overview[data-columns="1"] :is(.scene-stage,.scene-frame,.scene-topfi,.scene-widget){pointer-events:auto;touch-action:pan-y}
+.scene-overview[data-columns="1"] .scene-tools{position:relative;flex-wrap:wrap;height:auto;gap:8px 16px}
+.scene-overview[data-columns="1"] .scene-tools .scene-bg-control{flex:1 1 100%;flex-wrap:wrap;width:auto}
+/* Hier darf die Zeile umbrechen, die Segmente passen immer. */
+.scene-overview[data-columns="1"] .scene-tools .seg{display:flex}
+.scene-overview[data-columns="1"] .scene-tools .scene-bg-control .seg-fallback{display:none}
+.scene-overview[data-columns="1"] .scene-tools .scene-bg-name{display:block;flex:1 1 100%}
+.scene-overview[data-columns="1"] .scene-hints{display:none}
+.scene-overview[data-columns="1"] .scene-help{position:static;margin-left:auto}
+/* Treffflächen 44px */
+.scene-overview[data-columns="1"] :is(.scene-back,.scene-show-saved,.scene-solo,.scene-link,.seg button,.scene-rename input,.scene-rename button,.scene-settings-url,.scene-size-fields select,.scene-size-fields input,.scene-bg-control select,.scene-bg-control label,.scene-placement-status button){height:44px;min-height:44px}
+.scene-overview[data-columns="1"] .scene-size-fields label{height:auto}
+.scene-overview[data-columns="1"] .scene-help{flex-basis:44px;width:44px;height:44px}
+.scene-overview[data-columns="1"] .scene-help>summary{width:44px;height:44px}
+.scene-overview[data-columns="1"] .scene-rename input{flex:1 1 0}
+.scene-overview[data-columns="1"] .scene-settings>.scene-settings-name{min-height:0}
+.scene-overview[data-columns="1"] :is(.scene-number input,.scene-switch,.scene-group-switch){height:44px;min-height:44px}
+.scene-overview[data-columns="1"] .scene-list{--row-bleed:12px}
+.scene-overview[data-columns="1"] .scene-eye{width:44px;height:44px;min-height:44px}
+.scene-overview[data-columns="1"] .scene-eye-space{width:32px}
+.scene-overview[data-columns="1"] .scene-list-row{min-height:52px}
+.scene-overview[data-columns="1"] :is(.scene-list-tools input,.scene-list-action,.scene-pick-several){height:44px;min-height:44px}
+.scene-overview[data-columns="1"] :is(.scene-row-remove,.scene-row-restore){flex-basis:44px;width:44px;height:44px;min-height:44px}
+.scene-overview[data-columns="1"] .scene-list-tools>.icon{top:14px}
+.scene-overview[data-columns="1"] .scene-add{height:44px;min-height:44px}
+.scene-overview[data-columns="1"] .scene-list-group .scene-pick-several{height:44px;min-height:44px}
+
+/* Das Fenster „Hinzufügen“. Lage und Größe setzt scene-add-place.ts. Titel, Suche und Köpfe stehen fest, die Einträge rollen je Spalte. */
+/* Doppelte Klasse: muss gegen die Innenabstände von .float gewinnen. */
+.scene-add-window.float{position:fixed;inset:auto;box-sizing:border-box;max-width:none;max-height:none;margin:0;padding:0;overflow:hidden}
+.scene-add-window::backdrop{background:transparent}
+/* Am Ende einer Spalte rollte sonst die Seite dahinter weiter. */
+html:has(.scene-add-window){overflow:hidden}
+.scene-add-body{box-sizing:border-box;display:flex;flex-direction:column;gap:12px;height:100%;padding:16px;overflow-y:auto}
+.scene-add-body>.float-title{flex:none;padding-right:36px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scene-add-search{position:relative;display:block;flex:none}
+.scene-add-search input{box-sizing:border-box;width:100%;height:40px;padding:0 12px 0 38px}
+.scene-add-search>.icon{position:absolute;top:50%;left:12px;transform:translateY(-50%);color:var(--color-muted);pointer-events:none}
+.scene-add-window .seg{display:flex}
+.scene-add-window .seg small{margin-left:6px;font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
+.scene-add-window .seg button[aria-pressed=true]{background:var(--color-ground);color:var(--color-ink)}
+.scene-add-tabs{flex:none}
+.scene-add-tabs button{flex:1}
+.scene-add-columns{display:grid;flex:1;grid-template-columns:minmax(0,1fr) 268px;grid-template-rows:minmax(0,1fr);min-height:96px}
+.scene-add-columns>section{display:flex;flex-direction:column;gap:6px;min-width:0;min-height:0}
+.scene-add-columns>section[hidden]{display:none}
+.scene-add-columns h3{margin:0;font-size:14px;font-weight:700;letter-spacing:0;line-height:18px;text-transform:none}
+.scene-add-new{margin-left:16px;padding-left:16px;border-left:1px solid var(--color-float-rule)}
+.scene-add-new p{margin:0;color:var(--color-muted);font-size:13px;line-height:18px}
+.scene-add-filter{margin-left:-4px}
+.scene-add-scroll{position:relative;flex:1;min-height:0;margin:0 -8px 0 -4px}
+.scene-add-list{position:relative;height:100%;padding:0 4px 2px 0;overflow-y:auto;scroll-padding-bottom:44px;scrollbar-width:thin;scrollbar-gutter:stable}
+.scene-add-scroll[data-more]::after{position:absolute;right:12px;bottom:0;left:0;display:flex;align-items:flex-end;justify-content:center;height:44px;padding-bottom:3px;background:linear-gradient(transparent,var(--color-float) 62%);color:var(--color-muted);font-size:12px;font-weight:600;pointer-events:none;content:"weiter unten mehr"}
+.scene-add-group{margin:0;padding:8px 6px 2px;color:var(--color-muted);font-size:12px;font-weight:600}
+.scene-add-item{display:flex;align-items:center;gap:10px;box-sizing:border-box;width:100%;height:auto;min-height:44px;padding:4px 6px;border:0;border-radius:var(--r-ctl);background:transparent;text-align:left}
+.scene-add-item:hover:not([aria-disabled=true]),.scene-add-item:focus-visible{background:var(--color-float-hover)}
+.scene-add-item:focus-visible{outline-offset:-2px}
+.scene-add-item>.ev-icon{justify-content:center;width:18px}
+.scene-add-item>.ev-icon:is(:not([data-event-kind]),[data-event-kind=unknown]){color:var(--color-muted)}
+.scene-add-item>span:last-child{display:grid;flex:1;min-width:0;line-height:1.25}
+.scene-add-item strong,.scene-add-item small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scene-add-item strong{font-size:13px;font-weight:600}
+.scene-add-item small{color:var(--color-muted);font-size:12px;font-weight:400}
+.scene-add-item[aria-disabled=true]{cursor:not-allowed}
+.scene-add-item[aria-disabled=true] strong{color:var(--color-muted)}
+.scene-add-item[aria-disabled=true] small{white-space:normal}
+.scene-add-none,.scene-add-end{margin:0;padding:10px 6px 4px;color:var(--color-muted);font-size:13px}
+.scene-add-end{padding-top:12px;font-size:12px}
+.scene-add-foot{flex:none;margin:0;color:var(--color-muted);font-size:12px;line-height:1.35}
 @media(max-width:899px){
-  .scene-show-saved{height:44px;min-height:44px}
-  .scene-values{grid-template-rows:20px 62px 44px}
-  .scene-number input,.scene-values .scene-take-out{height:44px;min-height:44px}
-  .scene-list{--row-bleed:12px}
-  .scene-eye{width:44px;height:44px;min-height:44px}
-  .scene-eye-space{width:32px}
-  .scene-list-row,.scene-away-row{min-height:52px}
-  .scene-list-tools :is(input,button),.scene-list-action,.scene-pick-several{height:44px;min-height:44px}
-  .scene-open{flex-basis:44px;width:44px;height:44px;min-height:44px}
+  .scene-add-columns{grid-template-columns:minmax(0,1fr)}
+  .scene-add-new{margin:0;padding:0;border:0}
+  .scene-add-columns h3{display:none}
+  .scene-add-search input,.scene-add-window .seg button{height:44px;min-height:44px}
+  .scene-add-body>.float-title{padding-right:44px}
 }
-@media(max-width:600px){
-  .scene-toolbar-background-row .scene-bg-control{display:flex;flex-wrap:wrap;width:100%;padding:0}
+/* Quer gehaltenes Telefon: Damit Treffer zu sehen sind, rücken die Teile zusammen. */
+@media(max-height:499px){
+  .scene-add-body{gap:6px;padding:2px 12px 8px}
+  /* Die Titelzeile ist so hoch wie das ✕, damit es nicht ins Suchfeld ragt. */
+  .scene-add-window .scene-add-body>.float-title{line-height:44px}
+  .scene-add-window.float .float-close{top:1px}
+  .scene-add-foot{display:none}
 }
 
-/* Grundregeln: liegen in der Ebene „base“, jede Regel ohne Ebene gewinnt gegen sie. */
-@layer base{
-.box-settings>label,.box-settings>div{min-width:0;margin:0}
-.box-settings [data-obs-size]{display:flex;align-items:center}
-.box-settings{border-radius:8px}
-}
-/* Am Handy steht „?“ mitten in der Zeile, das Fenster richtet sich dann an der Leiste aus. */
-@media(max-width:899px){.scene-help{position:static}.scene-help-popover{right:auto;left:0}}
+/* „Alert testen“: so breit wie die Einstellungen und über ihnen, damit das Szenenbild frei bleibt. */
+.scene-test-open{display:inline-flex;flex:none;align-items:center;gap:8px;height:36px;min-height:36px;padding:0 12px;border-color:transparent;background:transparent;font-size:13px;font-weight:600;white-space:nowrap}
+.scene-test-open .editor-icon{width:16px;height:16px}
+.scene-view{position:relative}
+.scene-test-slot{display:contents}
+.scene-test.float{position:absolute;top:0;right:0;z-index:20;box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:280px;max-height:100%;padding:14px 12px 12px}
+.scene-test.float:focus{outline:none}
+.scene-test.float>.float-title{flex:none;padding-left:4px;font-size:16px}
+.scene-test-list{position:relative;flex:0 1 auto;min-height:72px;max-height:260px;overflow-y:auto;overscroll-behavior:contain;border-radius:8px}
+.scene-test-list:focus-visible{outline:2px solid var(--color-signal);outline-offset:1px}
+.scene-test-list [role=option]{display:flex;align-items:center;gap:10px;box-sizing:border-box;min-width:0;min-height:36px;margin-bottom:2px;padding:4px 8px;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;user-select:none}
+.scene-test-list [role=option]>span:not(.ev-icon){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scene-test-list [role=option]>.ev-icon{justify-content:center;width:16px}
+.scene-test-list [role=option]>small{flex:none;color:var(--color-muted);font-size:12px;font-weight:400}
+.scene-test-list [role=option]:hover{background:var(--color-hover)}
+.scene-test-list [aria-selected=true][role=option]{background:var(--color-picked)}
+.scene-test-list [aria-selected=true]::after{content:"";flex:none;width:5px;height:10px;margin:0 6px 3px 0;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.scene-test-obs{display:flex;flex:none;align-items:center;gap:8px;box-sizing:border-box;height:24px;margin:0;padding:0 4px;color:var(--color-ink);font-size:13px;font-weight:600}
+.scene-test-obs input{flex:none;width:16px;height:16px;min-height:0;margin:0;padding:0}
+/* Nicht angekreuzt gibt der Browser dem Kästchen ein Grau, das auf diesem Grund fremd ist. */
+.scene-test-obs input:not(:checked){box-sizing:border-box;appearance:none;border:1.5px solid var(--color-line-ctl);border-radius:4px;background:var(--color-ground)}
+/* Platz für den längsten üblichen Satz: Der Haken verschiebt den Knopf nicht. */
+.scene-test>p{flex:none;box-sizing:border-box;min-height:90px;margin:0;padding:0 4px;color:var(--color-muted);font-size:13px;line-height:18px;overflow-wrap:anywhere}
+.scene-test>p:last-child{min-height:0}
+.scene-test-progress{flex:none;height:3px;overflow:hidden;border-radius:999px;background:var(--color-line)}
+.scene-test-progress[data-idle]{visibility:hidden}
+.scene-test-progress>div{height:100%;background:var(--color-ink);transform:scaleX(var(--share,0));transform-origin:left}
+.scene-test>button:not(.float-close){display:flex;flex:none;align-items:center;justify-content:center;gap:8px;box-sizing:border-box;width:100%;height:36px;min-height:36px;font-size:14px;font-weight:700}
+.scene-test>button .editor-icon{width:18px;height:18px}
+.scene-test>button[aria-disabled=true]{cursor:not-allowed;opacity:.5}
+.scene-test>.scene-test-stop{border:1px solid var(--color-line-ctl);background:var(--color-ground)}
+@media(min-width:1100px) and (max-width:1279px){.scene-test.float{width:256px}}
+@media(min-width:1800px){.scene-test.float{width:340px}}
+/* In einer Spalte liegt es direkt unter dem Bild über dem, was folgt, und verschiebt nichts. So passen bei 390 × 844 Bild und Fenster
+   zusammen zwischen Kopf und untere Leiste. */
+.scene-overview[data-columns="1"] .scene-middle{position:relative;z-index:1}
+.scene-overview[data-columns="1"] .scene-test-slot{display:block;position:relative;z-index:20;height:0;margin-bottom:-8px}
+.scene-overview[data-columns="1"] .scene-test>.float-title{line-height:36px}
+.scene-overview[data-columns="1"] .scene-test.float{left:0;width:auto;max-height:none}
+.scene-overview[data-columns="1"] .scene-test-list{max-height:clamp(92px,100dvh - 684px - var(--savebar-space),260px)}
+.scene-overview[data-columns="1"] .scene-test-list [role=option]{min-height:44px}
+.scene-overview[data-columns="1"] .scene-test>p:not(:last-child){min-height:54px}
+.scene-overview[data-columns="1"] :is(.scene-test-open,.scene-test-obs,.scene-test>button:not(.float-close)){height:44px;min-height:44px}
+/* Was gerade spielt, liegt über den Widgets und fängt keine Zeiger. */
+.scene-player{position:absolute;z-index:5;overflow:hidden;color:var(--color-ink);pointer-events:none}
+.scene-player>.alert-preview-canvas{position:absolute;transform-origin:top left}
+.scene-status-playing{display:flex;align-items:center;gap:8px;min-width:0;margin:0;font-size:13px;font-weight:600}
+.scene-status-playing .editor-icon{flex:none;width:16px;height:16px}
+.scene-status-playing span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

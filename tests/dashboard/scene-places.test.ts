@@ -36,8 +36,8 @@ describe("alerts in a scene", () => {
   it("warns when it plays nowhere, and tells lying nowhere from being off everywhere", () => {
     expect(alertNowhereText({ places })).toBeNull();
     expect(alertNowhereText({})).toBeNull();
-    expect(alertNowhereText({ places: [places[2]!] })).toBe("In keiner Szene eingeschaltet, ist nirgends zu sehen");
-    expect(alertNowhereText({ places: [] })).toBe("Liegt in keiner Szene, ist nirgends zu sehen");
+    expect(alertNowhereText({ places: [places[2]!] })).toBe("In keiner Szene eingeschaltet, spielt nirgends");
+    expect(alertNowhereText({ places: [] })).toBe("Liegt in keiner Szene, spielt nirgends");
   });
 
   it("leads to the first scene it lies in, else to the first one", () => {

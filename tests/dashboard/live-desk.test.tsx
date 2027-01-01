@@ -117,9 +117,10 @@ describe("Pult", () => {
         alert(3, "Sub", [{ overlay: "main", on: true, place: null }]), alert(4, "Bits", []), alert(5, "Ohne Regel", [])]);
       renderDashboard(<LiveDesk channelId="1234" active onOpenEvent={vi.fn()} onOpenView={vi.fn()} onJump={onJump} />);
       await waitFor(() => expect(unseen()).not.toBeNull());
+      expect(unseen()).toHaveAccessibleName("Alerts, die nirgends spielen");
       expect(within(unseen()!).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-        "„Neu“: Liegt in keiner Szene, ist nirgends zu sehen. Zu den Szenen",
-        "„Raid“: In keiner Szene eingeschaltet, ist nirgends zu sehen. Zu den Szenen"]);
+        "„Neu“: Liegt in keiner Szene, spielt nirgends. Zu den Szenen",
+        "„Raid“: In keiner Szene eingeschaltet, spielt nirgends. Zu den Szenen"]);
       fireEvent.click(screen.getByRole("button", { name: "Zu den Szenen: Neu" }));
       fireEvent.click(screen.getByRole("button", { name: "Zu den Szenen: Raid" }));
       expect(onJump.mock.calls).toEqual([[{ kind: "scene", target: 1, scene: "main" }], [{ kind: "scene", target: 2, scene: "irl" }]]);
@@ -131,7 +132,7 @@ describe("Pult", () => {
         { weight_pct: 0, actions: [{ type: "alert", alert_id: 4 }] }] };
       api([], [rule(1), rule(2), rule(3, topfi)], [1, 2, 3, 4].map((id) => alert(id, `A${String(id)}`, [])));
       renderDashboard(<LiveDesk channelId="1234" active onOpenEvent={vi.fn()} onOpenView={onOpenView} />);
-      await waitFor(() => expect(unseen()).toHaveTextContent("Ein weiterer Alert ist nirgends zu sehen."));
+      await waitFor(() => expect(unseen()).toHaveTextContent("Ein weiterer Alert spielt nirgends."));
       expect(within(unseen()!).getAllByRole("listitem")).toHaveLength(3);
       fireEvent.click(screen.getByRole("button", { name: "Zu den Alerts" }));
       expect(onOpenView).toHaveBeenCalledWith("alerts");

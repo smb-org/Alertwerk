@@ -3,13 +3,13 @@ import { overlayCanvasFit, overlayTiming, renderScene, RENDER_SCENE_EFFECTS } fr
 import type { CanvasSize, ResolvedScene } from "../../shared/types";
 import type { LayerWindow } from "../../shared/voice-order";
 import { sceneVoiceTimes, sceneWindows, type VoiceClipEnd } from "../../shared/voice-parts-plan";
-import { layerStateAt } from "./layer-state";
 import { resolveTimedScene, type EditorMedia } from "./preview";
 import { sceneBackgroundStyle, type SceneBackground } from "./SceneBackground";
 import { attachDragResize } from "./drag";
 import { refuseLocked, selectLayer } from "./layer-actions";
+import { showSceneAt } from "./show-time";
 import type { EditorStore } from "./store";
-import { clipEndOf, layerEnded, layerLocalMs, layerWindowOf, previewVideoSeconds, requestPreviewFrame, syncTrimChange } from "./video-clip";
+import { clipEndOf, layerLocalMs, layerWindowOf, previewVideoSeconds, requestPreviewFrame, syncTrimChange } from "./video-clip";
 
 interface CanvasStageProps {
   store: EditorStore;
@@ -56,28 +56,21 @@ export function CanvasStage({ store, media, savedSceneSize, background }: Canvas
       const milliseconds = store.getTimeSnapshot();
       const { preview } = store.getSnapshot();
       const editing = isEditing();
-      for (const { element, geometry, opacity, type } of rendered.layers) {
-        const window = windows.get(geometry.id) ?? null;
-        const state = editing ? { visible: true, transform: "none", opacity } : layerStateAt(scene, geometry, window, milliseconds);
+      showSceneAt(rendered, { scene, windows, clips }, milliseconds, preview.sound, (element, { opacity }, atTime) => {
+        const state = editing ? { visible: true, transform: "none", opacity } : atTime();
         // Of a selected layer that cannot be seen the outline and the handles stay, at its place.
         const ghost = element.classList.contains("is-selected") && !editing &&
           (!state.visible || (!preview.playing && state.opacity === 0));
         element.classList.toggle("is-ghost", ghost);
-        element.style.transition = "none";
-        element.style.visibility = ghost || !state.visible ? "hidden" : type === "speaking" ? "visible" : "";
-        element.style.transform = ghost ? "none" : state.transform;
-        element.style.opacity = ghost ? "1" : String(state.opacity);
+        return ghost ? { visible: false, transform: "none", opacity: 1 } : state;
+      });
+      for (const { element, geometry } of rendered.layers) {
         const selectionFrame = selectionFrames.get(geometry.id);
-        if (selectionFrame) {
-          selectionFrame.style.transform = element.style.transform;
-          // While playing the outline fades with its layer; otherwise it stays, also of a layer that is hard to see.
-          selectionFrame.style.opacity = preview.playing ? element.style.opacity : "1";
-        }
-        const video = element.querySelector<HTMLVideoElement>("video");
-        if (video) video.muted = !preview.sound || geometry.audio !== true || window === null || milliseconds < window.startMs ||
-          layerEnded(window, scene.visible_ms, milliseconds) || milliseconds >= (clipEndOf(video, clips)?.silentMs ?? Infinity);
+        if (!selectionFrame) continue;
+        selectionFrame.style.transform = element.style.transform;
+        // While playing the outline fades with its layer; otherwise it stays, also of a layer that is hard to see.
+        selectionFrame.style.opacity = preview.playing ? element.style.opacity : "1";
       }
-      rendered.seekEffects(milliseconds, scene.after_voice || scene.voice_order ? (id) => windows.get(id) ?? null : undefined);
     };
 
     const draw = (): void => {

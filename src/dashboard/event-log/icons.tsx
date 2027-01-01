@@ -51,8 +51,13 @@ export function eventLine(type: unknown): GlyphName {
   }
 }
 
+/** Die Ereignislinie, wie `data-event-kind` sie nennt. */
+export function eventKind(type: string | undefined): string {
+  const line = eventLine(type);
+  return line === "live" ? "stream" : line;
+}
+
 /** Zeichen in der Farbe der Ereignislinie; der Text daneben bleibt ink bzw. muted. */
 export function EventIcon({ type }: { type: string | undefined }) {
-  const line = eventLine(type);
-  return <span className="ev-icon" data-event-kind={line === "live" ? "stream" : line}><Glyph name={line} size={16} /></span>;
+  return <span className="ev-icon" data-event-kind={eventKind(type)}><Glyph name={eventLine(type)} size={16} /></span>;
 }

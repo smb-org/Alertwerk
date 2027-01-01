@@ -37,7 +37,7 @@ export function aspectOfWidget({ kind, settings }: Pick<WidgetView, "kind" | "se
 }
 
 /** Ein Alert ohne eigenen Rahmen füllt die erste Szene; deren Größe ist überall seine Leinwand. */
-export function defaultAlertFrame(mainSize: CanvasSize): AlertFrame {
+function defaultAlertFrame(mainSize: CanvasSize): AlertFrame {
   return { w: mainSize.w, h: mainSize.h, x: 0, y: 0, sw: 100 };
 }
 
@@ -77,7 +77,7 @@ export function targetsAt(positions: readonly PositionedLayer[], x: number, y: n
     .sort((left, right) => layerOf(right) - layerOf(left) || numberOf(right) - numberOf(left));
 }
 
-export interface SceneLabelPosition { x: number; y: number; stackIndex: number }
+interface SceneLabelPosition { x: number; y: number; stackIndex: number }
 
 /** Namensschilder, die fast an derselben Stelle liegen, stapeln sich; das gewählte steht oben. */
 export function stackLabels(labels: ReadonlyArray<{ id: string; x: number; y: number }>,

@@ -1,10 +1,12 @@
 /** Texte zu den Szenen. */
 import { OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, type OverlayInfo } from "../../shared/overlays";
+import { WIDGET_PLACE_LIMIT } from "../../shared/widgets";
 import { ApiError } from "../data/api";
 import { channelError, sceneMessages } from "../sections/channel-errors";
 import { widgetErrorText } from "../widgets/widget-texts";
 import { scenesOfAlert, type PlacedAlert } from "./scene-places";
-import { isEmptyDraft, type Reconciled, type RemovedElement, type RowChange } from "./scene-draft";
+import type { Conflict, Reconciled } from "./scene-conflicts";
+import { isEmptyDraft, type NamedItem, type RowChange } from "./scene-draft";
 
 const sizeText = `Breite und Höhe müssen zwischen ${String(OVERLAY_SIZE_MIN)} und ${String(OVERLAY_SIZE_MAX)} Pixeln liegen.`;
 
@@ -30,6 +32,18 @@ export function sceneErrorText(error: unknown): string {
 /** Warum eine Szene nicht gelöscht werden kann, solange Topfi in ihr liegt. */
 export const TOPFI_BLOCKS_DELETE_TEXT = "Topfi liegt hier. Lege Topfi erst in eine andere Szene.";
 
+/** Steht in der ersten Szene statt „Szene löschen“, solange es weitere gibt. */
+export const MAIN_KEEPS_TEXT = "Die erste Szene lässt sich nicht löschen, solange es weitere gibt.";
+
+const counted = (count: number, one: string, many: string): string => `${String(count)} ${count === 1 ? one : many}`;
+
+/** „Szene · 3 Widgets, 5 Alerts, Topfi“ */
+export function sceneContentText({ widgets, alerts, hasTopfi }: { widgets: number; alerts: number; hasTopfi: boolean }): string {
+  const parts = [widgets > 0 && counted(widgets, "Widget", "Widgets"), alerts > 0 && counted(alerts, "Alert", "Alerts"),
+    hasTopfi && "Topfi"].filter(Boolean);
+  return `Szene · ${parts.length > 0 ? parts.join(", ") : "leer"}`;
+}
+
 /** „in Gaming“ für die Szene, die gerade zu sehen ist. */
 export const inSceneText = (key: string, scenes: ReadonlyArray<Pick<OverlayInfo, "key" | "name">> | undefined): string =>
   `in ${scenes?.find((scene) => scene.key === key)?.name ?? "dieser Szene"}`;
@@ -43,7 +57,7 @@ export function sceneNamesText(keys: readonly string[], scenes: ReadonlyArray<Pi
 /** Warnung, wo ein Alert steht, der nirgends spielt; `null`, wenn er irgendwo an ist. */
 export function alertNowhereText(alert: PlacedAlert): string | null {
   if (scenesOfAlert(alert).length > 0) return null;
-  return `${alert.places?.length ? "In keiner Szene eingeschaltet" : "Liegt in keiner Szene"}, ist nirgends zu sehen`;
+  return `${alert.places?.length ? "In keiner Szene eingeschaltet" : "Liegt in keiner Szene"}, spielt nirgends`;
 }
 
 /** Meldung nach „An Inhalt anpassen“ im Alert-Editor, wenn der Alert auch in weiteren Szenen an ist. */
@@ -53,48 +67,103 @@ export function cropElsewhereText(further: readonly string[], scenes: Parameters
 }
 
 const rowChangeTexts: Record<RowChange, string> = {
+  added: "kommt dazu",
+  taken_out: "wird entfernt",
+  taken_out_elsewhere: "nebenan entfernt",
   switched_on: "wird eingeschaltet",
   switched_off: "wird ausgeschaltet",
-  shown: "wird eingeblendet",
-  hidden: "wird ausgeblendet",
-  added: "kommt dazu",
-  added_off: "kommt dazu, ausgeschaltet",
-  added_shown: "kommt dazu, wird eingeblendet",
-  taken_out: "wird herausgenommen",
-  taken_out_elsewhere: "inzwischen herausgenommen",
-  moved_on: "läuft hier, neuer Platz",
-  moved_off: "aus, neuer Platz",
-  moved_shown: "eingeblendet, neuer Platz",
-  moved_hidden: "ausgeblendet, neuer Platz",
-  moved: "neuer Platz"
+  moved: "neuer Platz",
+  moved_here: "zieht hierher"
 };
 
 /** Was sich an einer Zeile der Liste beim Speichern ändert. */
 export const rowChangeText = (change: RowChange): string => rowChangeTexts[change];
 
+/* Der Zustand einer Zeile, solange sich nichts ändert. */
+export const PLAYS_HERE_TEXT = "spielt hier";
+export const OFF_TEXT = "aus";
+export const ON_TEXT = "an";
+export const TOPFI_STATE_TEXT = "wenn Topfi spricht";
+export const UNSAVED_CHANGE_TEXT = "deine Änderung ist nicht gespeichert";
+
+/** An der Zeile eines Alerts, der in keiner Szene an ist. `isNew`: erst mit dem Entwurf. */
+export const playsNowhereText = (isNew: boolean): string => `spielt ${isNew ? "dann " : ""}nirgends`;
+
+/** Über der Bühne. */
+export const nowhereCountText = (count: number): string =>
+  `${count === 1 ? "1 Alert spielt" : `${String(count)} Alerts spielen`} dann nirgends`;
+
+/* Was man mit einem Element machen kann, das nicht mehr oder bald nicht mehr hier liegt. */
+export const RESTORE_LABEL = "Zurückholen";
+export const ADD_BACK_LABEL = "Wieder hinzufügen";
+export const DROP_CHANGE_LABEL = "Änderung verwerfen";
+
+/** Rechts zu einem Entfernten. */
+export const removedHereText = (kind: "alert" | "widget", scene: string): string =>
+  `Liegt nach dem Speichern nicht mehr in ${scene}. ${kind === "alert" ? "Der Alert bleibt unter „Alerts“." : "Das Widget bleibt unter „Widgets“."}`;
+
+/** Rechts zu etwas, das nebenan entfernt wurde, während es hier geändert ist. */
+export const goneElsewhereText = (scene: string): string => `Liegt nicht mehr in ${scene}. Deine Änderung ist nicht gespeichert.`;
+export const NO_SCENE_LEFT_TEXT = "Spielt dann in keiner Szene.";
+export const NOT_ON_STAGE_TEXT = "Im Szenenbild nicht zu sehen.";
+
+/** Die Statuszeile nach einem Handgriff: das eine Element oder, bei mehreren Alerts, ihre Zahl. */
+export const doneText = (names: readonly string[], done: "entfernt" | "zurückgeholt" | "eingeschaltet" | "ausgeschaltet"): string =>
+  `${names.length === 1 ? `„${names[0]!}“` : `${String(names.length)} Alerts`} ${done}.`;
+
+/** An der Zeile, solange nicht entschieden ist, welcher Platz gilt. */
+export const CONTESTED_TEXT = "nebenan geändert";
+
+const numberText = (value: number): string => value.toLocaleString("de", { maximumFractionDigits: 2 });
+
+/** Was nebenan gilt, für den Hinweis über der Bühne. `nameOf` nennt eine Szene, solange es sie gibt. */
+export function conflictLineText(conflict: Conflict, nameOf: (key: string) => string | undefined): string {
+  if (conflict.kind === "size") return `Größe nebenan ${String(conflict.theirs.w)} × ${String(conflict.theirs.h)}`;
+  const { x, y, sw } = conflict.theirs;
+  const values = [x === undefined ? "" : `X ${numberText(x)}`, y === undefined ? "" : `Y ${numberText(y)}`,
+    sw === undefined ? "" : `Breite ${numberText(sw)}`].filter(Boolean).join(", ");
+  if (conflict.kind === "topfi" && conflict.scene !== undefined) {
+    return `Topfi liegt jetzt in ${nameOf(conflict.scene) ?? "einer anderen Szene"}${values && `, bei ${values}`}`;
+  }
+  const what = `${conflict.kind === "topfi" ? "Topfi" : conflict.name} ${x ?? y ? "liegt nebenan bei" : "hat nebenan"} ${values}`;
+  return conflict.kind === "topfi" && conflict.misfit ? `${what}, das passt nicht zu deinen Werten` : what;
+}
+
+/** Hinzugefügte Widgets, die nach dem Speichern nicht zu sehen sind. */
+export const notShownText = (widgets: ReadonlyArray<{ name: string; reason: string | null }>): string =>
+  widgets.map(({ name, reason }) => `„${name}“ ist aus geblieben${reason === null ? "." : `: ${reason}`}`).join(" ");
+
 const NOT_SAVED = "Nichts ist gespeichert.";
+const DECIDE = "Entscheide über der Bühne, was gilt.";
 
-/** Zu Elementen, die aus dem Entwurf fallen, weil es sie nicht mehr gibt oder sie nicht mehr hier liegen. */
-export const removedText = (removed: readonly RemovedElement[]): string => removed.map(({ name, reason }) =>
-  reason === "gone" ? `„${name}“ gibt es nicht mehr.` : `„${name}“ liegt nicht mehr in dieser Szene.`).join(" ");
+/** Ohne Antwort vom Server, nach dem Neuladen. */
+export const unclearText = (hasConflicts: boolean): string =>
+  `Ob gespeichert wurde, ist unklar. ${hasConflicts ? DECIDE : "Prüfe, was noch offen ist, und speichere noch einmal."}`;
 
-/** Zu Alerts, die nebenan herausgenommen wurden, während sie hier geändert sind. */
-export const takenOutText = (names: readonly string[]): string =>
-  `${names.map((name) => `„${name}“`).join(", ")} ${names.length === 1 ? "liegt" : "liegen"} nicht mehr in dieser Szene.`;
+/** Zu Elementen, die aus dem Entwurf fallen, weil es sie nicht mehr gibt. */
+export const removedText = (removed: readonly NamedItem[]): string =>
+  removed.map(({ name }) => `„${name}“ gibt es nicht mehr.`).join(" ");
+
+/** Zu Elementen, die nebenan entfernt wurden, während sie hier geändert sind. */
+export const takenOutText = (items: readonly NamedItem[]): string =>
+  `${items.map(({ name }) => `„${name}“`).join(", ")} ${items.length === 1 ? "liegt" : "liegen"} nicht mehr in dieser Szene.`;
 
 /** Nach dem Abgleich mit dem neu geladenen Stand, wenn der Server das Speichern abgelehnt hat. */
-export function conflictText({ draft, removed, changed, takenOut }: Reconciled): string {
+export function conflictText({ draft, removed, conflicts, takenOut }: Reconciled): string {
+  const gone = removed.length > 0 ? `${removedText(removed)} ` : "";
   if (takenOut.length > 0) {
-    const others = `${removed.length > 0 ? `${removedText(removed)} ` : ""}${changed.length > 0 ? "Auch anderes wurde inzwischen geändert. " : ""}`;
-    return `${takenOutText(takenOut)} ${others}${NOT_SAVED} Füge ${takenOut.length === 1 ? "ihn" : "sie"} wieder hinzu oder verwirf die Änderung.`;
+    const others = conflicts.length > 0 ? "Auch anderes wurde inzwischen geändert. " : "";
+    const them = takenOut.length > 1 ? "sie" : takenOut[0]!.kind === "alert" ? "ihn" : "es";
+    return `${takenOutText(takenOut)} ${gone}${others}${NOT_SAVED} Füge ${them} wieder hinzu oder verwirf die Änderung.`;
   }
   const isDone = isEmptyDraft(draft);
-  const only = changed.length === 1 && changed[0]!.kind !== "size" ? changed[0]! : null;
-  if (removed.length > 0 && changed.length === 0) {
-    return `${removedText(removed)} ${NOT_SAVED}${isDone ? "" : " Speichere noch einmal."}`;
+  if (conflicts.length > 0) {
+    const only = conflicts.length === 1 ? conflicts[0]! : null;
+    const what = !only || only.kind === "size" ? "Die Szene" : `„${only.kind === "topfi" ? "Topfi" : only.name}“`;
+    return `${gone}${what} wurde inzwischen geändert. ${NOT_SAVED} ${DECIDE}`;
   }
-  const what = `${removed.length > 0 ? `${removedText(removed)} ` : ""}${only ? `„${only.name}“` : "Die Szene"} wurde inzwischen geändert.`;
-  return `${what} ${NOT_SAVED}${isDone ? "" : ` Prüfe ${only ? "die Szene" : "sie"} und speichere noch einmal.`}`;
+  if (removed.length > 0) return `${gone}${NOT_SAVED}${isDone ? "" : " Speichere noch einmal."}`;
+  return `Die Szene wurde inzwischen geändert. ${NOT_SAVED}${isDone ? "" : " Prüfe sie und speichere noch einmal."}`;
 }
 
 /** Codes, mit denen der Server das Einblenden eines Widgets ablehnt. */
@@ -110,6 +179,7 @@ export function saveRefusedText(error: ApiError, name: string | undefined, widge
     return "Speichern geht mit dieser Version von Alertwerk nicht. Dein Entwurf bleibt hier, bis du die Seite neu lädst.";
   }
   if (code === "body_too_large") return `Das sind zu viele Änderungen auf einmal. ${NOT_SAVED}`;
+  if (code === "topfi_busy") return `${sceneErrorText(error)} ${NOT_SAVED}`;
   if (name === undefined) return sceneErrorText(error);
   if (data?.kind === "widget" && showRefused.has(code)) {
     // Einer fremden Seite kann nur die Adresse fehlen.
@@ -117,4 +187,98 @@ export function saveRefusedText(error: ApiError, name: string | undefined, widge
     return `„${name}“ lässt sich nicht einblenden: ${reason} ${NOT_SAVED}`;
   }
   return `„${name}“: ${sceneErrorText(error)} ${NOT_SAVED}`;
+}
+
+/* Die rechte Spalte, sobald etwas gewählt ist. */
+export const REMOVE_LABEL = "Entfernen";
+export const OPEN_ALERT_LABEL = "Im Alert-Editor bearbeiten";
+export const OPEN_WIDGET_LABEL = "Unter „Widgets“ einstellen";
+export const OPEN_TOPFI_LABEL = "Topfi einstellen";
+export const ONLY_HERE_TEXT = "Liegt nur in dieser Szene.";
+export const NO_RULE_TEXT = "In keiner Regel.";
+export const TOPFI_KIND_TEXT = "Widget";
+export const GROUP_DRAG_TEXT = "Ziehen im Szenenbild verschiebt alle zusammen.";
+
+/** Der Schalter des Gewählten, in Worten. */
+export const switchText = (kind: "alert" | "widget", isOn: boolean): string => kind === "alert"
+  ? `Spielt hier${isOn ? "" : " nicht"}` : `${isOn ? "An" : "Aus"} in dieser Szene`;
+
+export const topfiLimitText = (lowestY: number | null): string => lowestY === null ? "Festes Widget, immer quadratisch."
+  : `In dieser Szene reicht Topfi höchstens bis Y ${lowestY.toLocaleString("de", { maximumFractionDigits: 1 })}.`;
+
+/** Wie viele der Gewählten an sind. `isUniform`: Dann sagen es schon die Knöpfe. */
+export function groupStateText(on: number, total: number): { text: string; isUniform: boolean } {
+  const off = total - on;
+  return { text: off === 0 ? "alle an" : on === 0 ? "alle aus" : `${String(on)} an, ${String(off)} aus`, isUniform: on === 0 || off === 0 };
+}
+
+/* Das Fenster „Hinzufügen“. */
+export const ADD_LABEL = "Hinzufügen";
+export const EMPTY_SCENE_TEXT = "Hier liegt noch nichts. Mit „Hinzufügen“ holst du Widgets und Alerts in die Szene.";
+export const ADD_FOOT_TEXT = "Neues ist sofort angelegt und bleibt in seiner Bibliothek. In der Szene gilt alles erst mit „Speichern“.";
+export const NEW_WIDGETS_TEXT = "Neue Widgets legst du unter „Widgets“ an.";
+export const NEW_ALERTS_TEXT = "Neue Alerts legst du unter „Alerts“ an.";
+
+export const addTitle = (scene: string): string => `Zu ${scene} hinzufügen`;
+
+export const peekingText = "Du siehst den gespeicherten Stand.";
+export const lockedText = "Gesperrt, bis die Szene neu geladen ist.";
+export const notReadyText = "Noch nicht geladen.";
+export const widgetFullText = `Liegt schon in ${String(WIDGET_PLACE_LIMIT)} Szenen, mehr gehen nicht.`;
+
+/** „liegt in Gaming, IRL“ oder, ohne Szene, `nowhere`. */
+export const whereText = (keys: readonly string[], scenes: ReadonlyArray<Pick<OverlayInfo, "key" | "name">> | undefined,
+  nowhere: string): string => keys.length === 0 ? nowhere : `liegt ${sceneNamesText(keys, scenes ?? [])}`;
+
+export const topfiAwayText = (scene: string | undefined): string => `liegt in ${scene ?? "einer anderen Szene"} · zieht hierher um`;
+
+export const moreHereText = (count: number, scene: string): string =>
+  `${count === 1 ? "1 weiteres liegt" : `${String(count)} weitere liegen`} schon in ${scene}.`;
+
+/** Statt der Treffer. */
+export function addNoneText(filter: "all" | "widgets" | "alerts", query: string): string {
+  if (query.trim() !== "") return "Nichts gefunden.";
+  return filter === "all" ? "Alles liegt schon in dieser Szene." : `Jedes ${filter === "widgets" ? "Widget" : "Alert"} liegt schon in dieser Szene.`;
+}
+
+export const addCountText = (count: number): string => count === 0 ? "Nichts gefunden" : `${String(count)} Treffer`;
+
+/** Die Statuszeile nach dem Wählen. */
+export const addedText = (target: "topfi" | "other", name: string): string =>
+  target === "topfi" ? "Topfi zieht mit „Speichern“ hierher." : `„${name}“ kommt mit „Speichern“ dazu.`;
+
+/* Das Fenster „Alert testen“. */
+export const TEST_LABEL = "Testen";
+export const TEST_TITLE = "Alert testen";
+export const TEST_IN_OBS_LABEL = "Auch in OBS abspielen";
+export const TEST_PLAY_LABEL = "Abspielen";
+export const TEST_STOP_LABEL = "Anhalten";
+export const TEST_EMPTY_TEXT = "In dieser Szene liegt kein Alert.";
+export const TEST_RUNS_OUT_TEXT = "In OBS läuft der Test zu Ende.";
+export const TEST_LOADING_TEXT = "Medien und Regeln werden noch geladen.";
+export const TEST_NO_MEDIA_TEXT = "Die Medien konnten nicht geladen werden. Lade die Seite neu.";
+export const SOUND_BLOCKED_TEXT = "Der Browser hat den Ton blockiert.";
+export const PLAY_AGAIN_LABEL = "Noch einmal";
+
+/** Was „Abspielen“ tut. `scenes`: wo der Alert gespeichert an ist. */
+export function testText({ inObs, scenes, isDirty }: { inObs: boolean; scenes: readonly string[]; isDirty: boolean }): string {
+  if (!inObs) return "Spielt nur hier, nicht in OBS.";
+  if (scenes.length === 0) return "In OBS spielt er nicht: Er ist in keiner gespeicherten Szene an.";
+  return `Spielt hier und in OBS, dort in jeder Szene, in der er an ist. Zurzeit: ${scenes.join(", ")}${
+    isDirty ? ", ohne deine ungespeicherten Änderungen" : ""}.`;
+}
+
+/** Über der Bühne, solange er spielt. */
+export const playingText = (name: string, inObs: boolean): string => `${name} spielt ${inObs ? "hier und in OBS" : "nur hier, nicht in OBS"}.`;
+export const playLoadingText = (name: string): string => `${name}: Stimme wird geladen …`;
+export const playEndedText = (name: string): string => `${name} ist zu Ende.`;
+export const playStoppedText = (name: string): string => `${name} angehalten.`;
+
+/** Warum „Speichern“ im Dialog beim Verlassen gesperrt ist; `undefined`, wenn es geht. */
+export function saveBlockedText({ isBusy, isBackgroundPending, isUndecided }: {
+  isBusy: boolean; isBackgroundPending: boolean; isUndecided: boolean;
+}): string | undefined {
+  if (isBusy) return "Die Szene wird gerade gespeichert oder neu geladen.";
+  if (isBackgroundPending) return "Der Hintergrund wird noch gespeichert.";
+  return isUndecided ? "Entscheide erst, was bei den nebenan geänderten Werten gilt." : undefined;
 }

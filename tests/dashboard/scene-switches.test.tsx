@@ -1,11 +1,11 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import { keys } from "../../src/dashboard/data/keys";
 import type { AlertPlaceInfo } from "../../src/shared/overlays";
 import { chatStateText } from "../../src/dashboard/widgets/widget-texts";
 import { DEFAULT_WIDGET_PLACE } from "../../src/shared/widgets";
-import { alertWith, contents, drag, irl, openScene, row, rowNames, save, scene, server, startServer, target, type, widget } from "./scene-editor-utils";
+import { addHere, alertWith, contents, drag, eye, inValues, irl, openScene, removeAt, restoreAt, row, rowNames, save, scene, server, startServer, target, type, widget } from "./scene-editor-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
   (await import("./live-ask-mock")).mockLiveAsk(await importOriginal()));
@@ -16,8 +16,6 @@ const inBoth = [{ overlay: "main", place: { x: 10, y: 20, sw: 20 } }, { overlay:
 beforeEach(startServer);
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-const eye = (id: string) => row(id)!.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
-const away = (id: string) => document.querySelector<HTMLElement>(`[data-away-id="${id}"]`);
 const button = (name: string) => screen.getByRole("button", { name });
 /** So steht der Alert im Körper von „Speichern“. */
 const raid = { id: 41, record_id: "scene-alert-record" };
@@ -33,33 +31,34 @@ describe("Auge eines Alerts", () => {
     expect(eye("41")).toHaveAttribute("aria-pressed", "true");
     expect(row("41")).toHaveTextContent("wird eingeschaltet");
     await save();
-    expect(row("41")).toHaveTextContent("läuft hier");
+    expect(row("41")).toHaveTextContent("spielt hier");
     fireEvent.click(eye("41"));
     await save();
     expect(contents()).toEqual([{ alerts: [{ ...raid, on: true }] }, { alerts: [{ ...raid, on: false }] }]);
     expect(server.alerts[0]!.places![0]).toEqual({ overlay: "main", on: true, place: { x: 10, y: 20, sw: 40 } });
   });
 
-  it("lässt auch den letzten ausschalten; er bleibt gewählt und blass auf der Bühne", async () => {
+  it("lässt auch den letzten ausschalten; er bleibt gewählt und fehlt auf der Bühne", async () => {
     await openScene("main");
+    fireEvent.click(row("41")!);
     fireEvent.click(eye("41"));
     await save();
     expect(server.alerts[0]!.places![0]!.on).toBe(false);
     expect(row("41")).toHaveAttribute("aria-current", "true");
     expect(row("41")).toHaveTextContent("aus");
-    expect(target("41")).toHaveClass("is-off");
-    expect(document.querySelector('[data-scene-label="41"]')).toHaveTextContent("Raid · aus");
+    expect(target("41")).toBeNull();
   });
 });
 
 describe("Auge eines Widgets", () => {
-  it("blendet es in dieser Szene ein und wieder aus", async () => {
+  it("schaltet es in dieser Szene ein und wieder aus", async () => {
     await openScene("irl");
-    expect(eye("widget:7")).toHaveAccessibleName("Wortliste in IRL einblenden");
-    expect(row("widget:7")).toHaveTextContent("ausgeblendet");
+    expect(eye("widget:7")).toHaveAccessibleName("Wortliste in IRL einschalten");
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, aus");
+    expect(target("widget:7")).toBeNull();
     fireEvent.click(eye("widget:7"));
-    expect(eye("widget:7")).toHaveAccessibleName("Wortliste in IRL ausblenden");
-    expect(target("widget:7")).not.toHaveClass("is-off");
+    expect(eye("widget:7")).toHaveAccessibleName("Wortliste in IRL ausschalten");
+    expect(target("widget:7")).not.toBeNull();
     await save();
     expect(server.widgets[0]!.shown_in).toEqual(["main", "irl"]);
     fireEvent.click(eye("widget:7"));
@@ -82,28 +81,28 @@ describe("Auge eines Widgets", () => {
     expect(confirmLive).not.toHaveBeenCalled();
   });
 
-  it("nennt ein Problem mit dem Chat und lässt trotzdem ausblenden", async () => {
+  it("nennt ein Problem mit dem Chat und lässt trotzdem ausschalten", async () => {
     server.widgets = [widget(inBoth, { chat: "no_slot" })];
     await openScene("main");
     expect(eye("widget:7")).not.toHaveAttribute("aria-disabled");
-    expect(row("widget:7")).toHaveTextContent("eingeblendet");
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, an");
     fireEvent.click(eye("widget:7"));
     expect(row("widget:7")).toHaveTextContent(chatStateText("no_slot").text);
     await save();
     expect(server.widgets[0]!.shown_in).toEqual([]);
-    // Gespeichert ausgeblendet lässt es sich nicht mehr einblenden.
+    // Gespeichert ausgeblendet lässt es sich nicht mehr einschalten.
     expect(eye("widget:7")).toHaveAttribute("aria-disabled", "true");
     expect(eye("widget:7")).toHaveAccessibleDescription(chatStateText("no_slot").text);
   });
 
-  it("nimmt ein nur im Entwurf ausgeblendetes Widget mit dem zweiten Klick zurück, auch ohne Chat", async () => {
+  it("nimmt ein nur im Entwurf ausgeschaltetes Widget mit dem zweiten Klick zurück, auch ohne Chat", async () => {
     server.widgets = [widget(inBoth, { chat: "no_slot" })];
     await openScene("main");
     fireEvent.click(eye("widget:7"));
     expect(eye("widget:7")).not.toHaveAttribute("aria-disabled");
     fireEvent.click(eye("widget:7"));
     expect(eye("widget:7")).toHaveAttribute("aria-pressed", "true");
-    expect(row("widget:7")).toHaveTextContent("eingeblendet");
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, an");
     expect(screen.queryByRole("button", { name: "Speichern" })).toBeNull();
     expect(server.sent).toEqual([]);
   });
@@ -123,12 +122,12 @@ describe("Mehrere Augen", () => {
 });
 
 describe("Was den Stream nicht berührt", () => {
-  it("die Zeile wählt nur aus, „Im Editor …“ ändert nur die Bühne", async () => {
+  it("die Zeile wählt nur aus, „Nur Gewähltes“ ändert nur die Bühne", async () => {
     server.alerts = [alertWith(frame), alertWith(undefined, [], { id: 42, record_id: "other", name: "Sub" })];
     await openScene("main");
     fireEvent.click(row("42")!);
     expect(row("42")).toHaveAttribute("aria-current", "true");
-    fireEvent.click(button("Im Editor nur diesen zeigen"));
+    fireEvent.click(button("Nur Gewähltes"));
     expect(target("42")).not.toBeNull();
     for (const id of ["41", "topfi", "widget:7"]) expect(target(id)).toBeNull();
     // Die Auswahl nimmt den Blick mit; die Augen stehen, wie sie standen.
@@ -136,26 +135,26 @@ describe("Was den Stream nicht berührt", () => {
     expect(target("41")).not.toBeNull();
     expect(target("42")).toBeNull();
     expect(eye("42")).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(button("Im Editor alle zeigen"));
+    fireEvent.click(button("Nur Gewähltes"));
     for (const id of ["41", "42", "topfi", "widget:7"]) expect(target(id)).not.toBeNull();
     await settle();
     expect(server.sent).toEqual([]);
     expect(confirmLive).not.toHaveBeenCalled();
   });
 
-  it("Ausgeschaltetes steht nur auf der Bühne, solange es gewählt ist, und lässt sich dort platzieren", async () => {
+  it("Ausgeschaltetes fehlt auf der Bühne, auch gewählt, und lässt sich an seinem Umriss platzieren", async () => {
     server.alerts = [alertWith(frame), { ...alertWith(undefined, [], { id: 42, record_id: "other", name: "Sub" }),
       places: [{ overlay: "main", on: false, place: null }] }];
     await openScene("main");
     expect(target("42")).toBeNull();
     fireEvent.click(row("42")!);
-    expect(target("42")).toHaveClass("is-off");
+    expect(target("42")).toBeNull();
     drag("42", [50, 0]);
     await save();
     expect(contents()).toEqual([{ alerts: [{ id: 42, record_id: "other", x: { from: 0, to: 5 } }] }]);
     expect(server.alerts[1]!.places![0]!.on).toBe(false);
-    fireEvent.click(row("41")!);
-    expect(target("42")).toBeNull();
+    act(() => row("41")!.focus());
+    await waitFor(() => expect(target("42")).toBeNull());
   });
 
   it("Der Abruf der Widgets stört ein getipptes Zahlenfeld nicht", async () => {
@@ -176,59 +175,61 @@ describe("Was den Stream nicht berührt", () => {
   });
 });
 
-describe("Hinzufügen und Herausnehmen", () => {
+describe("Hinzufügen und Entfernen", () => {
   const quote = (places: Parameters<typeof widget>[0]) => widget(places, { id: 8, record_id: "record-b", name: "Zitat" });
 
-  it("legt ein Widget auf den Startplatz hierher, ausgeblendet, und wählt es", async () => {
+  it("legt ein Widget auf den Startplatz hierher, eingeschaltet, soweit es geht, und wählt es", async () => {
     server.widgets = [widget([inBoth[0]!])];
     await openScene("irl");
     expect(row("widget:7")).toBeNull();
-    fireEvent.click(button("Hinzufügen: Wortliste"));
+    addHere("widget:7");
     expect(row("widget:7")).toHaveAttribute("aria-current", "true");
     expect(row("widget:7")).toHaveTextContent("kommt dazu");
-    expect(target("widget:7")).toHaveClass("is-off");
-    expect(away("widget:7")).toBeNull();
+    expect(eye("widget:7")).toHaveAttribute("aria-pressed", "true");
+    expect(target("widget:7")).not.toBeNull();
     await waitFor(() => expect(row("widget:7")).toHaveFocus());
     expect(server.sent).toEqual([]);
     await save();
-    expect(contents()).toEqual([{ widgets: [{ id: 7, record_id: "record-a", placed: true }] }]);
+    expect(contents()).toEqual([{ widgets: [{ id: 7, record_id: "record-a", placed: true, shown: "auto" }] }]);
     expect(server.widgets[0]!.places).toEqual([inBoth[0], { overlay: "irl", place: DEFAULT_WIDGET_PLACE }]);
-    expect(server.widgets[0]!.shown_in).toEqual(["main"]);
+    expect(server.widgets[0]!.shown_in).toEqual(["main", "irl"]);
   });
 
-  it("lässt es vor dem Speichern gleich platzieren und einblenden", async () => {
+  it("lässt es vor dem Speichern gleich platzieren und ausschalten", async () => {
     server.widgets = [widget([])];
     await openScene("irl");
-    fireEvent.click(button("Hinzufügen: Wortliste"));
+    addHere("widget:7");
     fireEvent.click(eye("widget:7"));
     drag("widget:7", [50, 0]);
     await save();
     const { x, y, sw } = DEFAULT_WIDGET_PLACE;
-    expect(contents()).toEqual([{ widgets: [{ id: 7, record_id: "record-a", placed: true, shown: true, x: { from: x, to: x + 5 } }] }]);
-    expect(server.widgets[0]!).toMatchObject({ places: [{ overlay: "irl", place: { x: x + 5, y, sw } }], shown_in: ["irl"] });
+    expect(contents()).toEqual([{ widgets: [{ id: 7, record_id: "record-a", placed: true, shown: false, x: { from: x, to: x + 5 } }] }]);
+    expect(server.widgets[0]!).toMatchObject({ places: [{ overlay: "irl", place: { x: x + 5, y, sw } }], shown_in: [] });
   });
 
   it("lässt ein Hinzugefügtes, das wieder herausgenommen wird, spurlos", async () => {
     server.widgets = [widget([inBoth[0]!])];
     await openScene("irl");
-    fireEvent.click(button("Hinzufügen: Wortliste"));
-    fireEvent.click(button("Herausnehmen: Wortliste"));
-    expect(away("widget:7")).not.toBeNull();
+    addHere("widget:7");
+    fireEvent.click(removeAt("widget:7"));
+    expect(row("widget:7")).toBeNull();
     expect(document.querySelector("[data-page-save-state]")).toHaveTextContent("Alle Änderungen gespeichert");
   });
 
-  it("nimmt ein Widget nur aus dieser Szene und wählt die nächste Zeile", async () => {
+  it("nimmt ein Widget nur aus dieser Szene; gewählt bleibt es, bis gespeichert ist", async () => {
     server.widgets = [widget(inBoth), quote(inBoth)];
     await openScene("irl");
     fireEvent.click(row("widget:7")!);
-    const out = button("Herausnehmen: Wortliste");
+    const out = removeAt("widget:7");
     out.focus();
     fireEvent.click(out);
-    expect(away("widget:7")).not.toBeNull();
-    expect(row("widget:8")).toHaveAttribute("aria-current", "true");
-    await waitFor(() => expect(row("widget:8")).toHaveFocus());
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, wird entfernt");
+    expect(row("widget:7")).toHaveAttribute("aria-current", "true");
+    await waitFor(() => expect(restoreAt("widget:7")).toHaveFocus());
     expect(server.sent).toEqual([]);
     await save();
+    await waitFor(() => expect(row("widget:7")).toBeNull());
+    expect(row("widget:8")).toHaveAttribute("aria-current", "true");
     expect(contents()).toEqual([{ widgets: [{ id: 7, record_id: "record-a", placed: false }] }]);
     expect(server.widgets[0]!.places).toEqual([inBoth[0]]);
   });
@@ -236,7 +237,7 @@ describe("Hinzufügen und Herausnehmen", () => {
   it("legt schnell nacheinander Hinzugefügtes alles in die Szene", async () => {
     server.widgets = [widget([]), quote([]), widget([], { id: 9, record_id: "record-c", name: "Uhr" })];
     await openScene("irl");
-    act(() => { for (const name of ["Wortliste", "Zitat", "Uhr"]) button(`Hinzufügen: ${name}`).click(); });
+    for (const id of ["widget:7", "widget:8", "widget:9"]) addHere(id);
     expect(rowNames()).toEqual(["Wortliste", "Zitat", "Uhr", "Raid"]);
     await save();
     expect(server.widgets.map(({ places }) => places.map(({ overlay }) => overlay))).toEqual([["irl"], ["irl"], ["irl"]]);
@@ -246,83 +247,69 @@ describe("Hinzufügen und Herausnehmen", () => {
   it("nimmt nacheinander alles Verlangte heraus", async () => {
     server.widgets = [widget(inBoth), quote(inBoth)];
     await openScene("irl");
-    for (const [id, name] of [["widget:7", "Wortliste"], ["widget:8", "Zitat"]] as const) {
-      fireEvent.click(row(id)!);
-      fireEvent.click(button(`Herausnehmen: ${name}`));
-    }
+    act(() => { for (const id of ["widget:7", "widget:8"]) removeAt(id).click(); });
     await save();
     expect(server.widgets.map(({ places }) => places)).toEqual([[inBoth[0]], [inBoth[0]]]);
   });
 
-  it("nimmt mit einem Doppelklick nicht auch das nächste heraus", async () => {
+  it("holt mit einem Doppelklick auf „Entfernen“ nicht gleich wieder zurück", async () => {
     server.widgets = [widget(inBoth), quote(inBoth)];
     await openScene("irl");
-    fireEvent.click(row("widget:7")!);
-    fireEvent.click(button("Herausnehmen: Wortliste"), { detail: 1 });
-    await waitFor(() => expect(row("widget:8")).toHaveAttribute("aria-current", "true"));
-    fireEvent.click(button("Herausnehmen: Zitat"), { detail: 2 });
-    expect(rowNames()).toEqual(["Zitat", "Raid"]);
+    fireEvent.click(removeAt("widget:7"), { detail: 1 });
+    fireEvent.click(restoreAt("widget:7"), { detail: 2 });
+    expect(row("widget:7")).toHaveAccessibleName("Wortliste, wird entfernt");
+    expect(row("widget:8")).toHaveAccessibleName("Zitat, aus");
   });
 
   it("gibt es für Topfi nicht", async () => {
     await openScene("main");
     fireEvent.click(row("topfi")!);
-    expect(screen.queryByRole("button", { name: /^Herausnehmen/u })).toBeNull();
+    expect(within(row("topfi")!).queryByRole("button")).toBeNull();
+    expect(inValues().queryByRole("button", { name: /^Entfernen/u })).toBeNull();
   });
 });
 
-describe("Hinzufügen und Herausnehmen eines Alerts", () => {
+describe("Hinzufügen und Entfernen eines Alerts", () => {
   const inMain = { overlay: "main", on: true, place: null };
   const sub = (places: AlertPlaceInfo[]) => ({ ...alertWith(frame), id: 42, record_id: "rec-sub", name: "Sub", places });
 
-  it("trennt, was hier liegt, von dem, was nicht; ausgeschaltet liegt er trotzdem hier", async () => {
+  it("zeigt nur, was hier liegt; ausgeschaltet liegt er trotzdem hier", async () => {
     server.alerts = [alertWith(frame, [{ overlay: "irl", on: false, place: null }]), sub([inMain])];
     await openScene("irl");
     expect(rowNames()).toEqual(["Wortliste", "Raid"]);
     expect(row("41")).toHaveAccessibleName("Raid, aus");
-    expect(away("42")).toHaveTextContent("Alert");
-    expect(away("42")!.querySelector("[aria-pressed]")).toBeNull();
     expect(target("42")).toBeNull();
     fireEvent.change(screen.getByLabelText("Platzierungen suchen"), { target: { value: "sub" } });
     expect(rowNames()).toEqual([]);
-    expect(away("42")).not.toBeNull();
     fireEvent.change(screen.getByLabelText("Platzierungen suchen"), { target: { value: "raid" } });
     expect(rowNames()).toEqual(["Raid"]);
-    expect(away("42")).toBeNull();
   });
 
   it("legt ihn eingeschaltet an seinen Platz, wählt ihn und gibt der Zeile den Fokus", async () => {
     server.alerts = [alertWith(frame), sub([])];
     await openScene("main");
-    const add = button("Hinzufügen: Sub");
-    add.focus();
-    fireEvent.click(add);
+    addHere("42");
     expect(row("42")).toHaveAttribute("aria-current", "true");
     expect(row("42")).toHaveAccessibleName("Sub, kommt dazu");
     expect(eye("42")).toHaveAttribute("aria-pressed", "true");
     expect(target("42")).toHaveStyle({ left: "10%", width: "40%" });
-    expect(away("42")).toBeNull();
     await waitFor(() => expect(row("42")).toHaveFocus());
     expect(server.sent).toEqual([]);
     await save();
     expect(contents()).toEqual([{ alerts: [{ id: 42, record_id: "rec-sub", placed: true, on: true }] }]);
     expect(server.alerts[1]!.places).toMatchObject([{ overlay: "main", on: true }]);
-    expect(row("42")).toHaveAccessibleName("Sub, läuft hier");
+    expect(row("42")).toHaveAccessibleName("Sub, spielt hier");
   });
 
-  it("nimmt ihn nur aus dieser Szene, wählt die nächste Zeile und lässt sich vor dem Speichern zurücknehmen", async () => {
+  it("nimmt ihn nur aus dieser Szene und lässt sich vor dem Speichern zurücknehmen", async () => {
     server.alerts = [alertWith(frame), sub([inMain, { overlay: "irl", on: true, place: null }])];
     await openScene("main");
     fireEvent.click(row("42")!);
-    const out = button("Herausnehmen: Sub");
-    out.focus();
-    fireEvent.click(out);
-    expect(away("42")).toHaveAccessibleName("Sub, nicht in dieser Szene, wird herausgenommen");
-    expect(row("41")).toHaveAttribute("aria-current", "true");
-    await waitFor(() => expect(row("41")).toHaveFocus());
-    fireEvent.click(button("Hinzufügen: Sub"));
+    fireEvent.click(inValues().getByRole("button", { name: "Entfernen: Sub" }));
+    expect(row("42")).toHaveAccessibleName("Sub, wird entfernt");
+    fireEvent.click(inValues().getByRole("button", { name: "Zurückholen: Sub" }));
     expect(document.querySelector("[data-page-save-state]")).toHaveTextContent("Alle Änderungen gespeichert");
-    fireEvent.click(button("Herausnehmen: Sub"));
+    fireEvent.click(removeAt("42"));
     await save();
     expect(contents()).toEqual([{ alerts: [{ id: 42, record_id: "rec-sub", placed: false }] }]);
     expect(server.alerts[1]!.places).toEqual([{ overlay: "irl", on: true, place: null }]);
@@ -339,57 +326,64 @@ describe("Hinzufügen und Herausnehmen eines Alerts", () => {
     expect(screen.getByRole("heading", { name: "2 Alerts gewählt" })).toBeInTheDocument();
   });
 
-  it("sagt an der Zeile, wenn er danach nirgends mehr zu sehen ist", async () => {
-    server.alerts = [alertWith(frame), sub([inMain, { overlay: "irl", on: true, place: null }]), { ...sub([]), id: 43, record_id: "rec-bits", name: "Bits" }];
+  it("sagt an der Zeile, wenn er danach nirgends mehr spielt", async () => {
+    server.alerts = [alertWith(frame), sub([inMain, { overlay: "irl", on: true, place: null }]), sub([{ ...inMain, on: false }])];
+    Object.assign(server.alerts[2]!, { id: 43, record_id: "rec-bits", name: "Bits" });
     await openScene("main");
-    expect(away("43")).toHaveTextContent("Alert · nirgends zu sehen");
+    // Das galt schon vorher.
+    expect(row("43")).toHaveAccessibleName("Bits, aus, spielt nirgends");
     fireEvent.click(eye("42"));
     expect(row("42")).not.toHaveTextContent("nirgends");
     fireEvent.click(eye("41"));
-    expect(row("41")).toHaveTextContent("wird ausgeschaltet · dann nirgends zu sehen");
-    expect(row("41")).toHaveAccessibleName("Raid, wird ausgeschaltet, dann nirgends zu sehen");
-    fireEvent.click(row("41")!);
-    fireEvent.click(button("Herausnehmen: Raid"));
-    expect(away("41")).toHaveTextContent("wird herausgenommen · dann nirgends zu sehen");
+    expect(row("41")).toHaveTextContent("spielt dann nirgends");
+    expect(row("41")).toHaveAccessibleName("Raid, wird ausgeschaltet, spielt dann nirgends");
+    fireEvent.click(removeAt("41"));
+    expect(row("41")).toHaveAccessibleName("Raid, wird entfernt, spielt dann nirgends");
     await save();
-    expect(away("41")).toHaveTextContent("Alert · nirgends zu sehen");
+    expect(row("41")).toBeNull();
   });
 });
 
 describe("Topfi", () => {
-  it("hat kein Auge, sondern einen Satz und den Weg zur Einstellung", async () => {
+  it("hat kein Auge, sondern einen Satz, und rechts den Weg zur Einstellung", async () => {
     await openScene("main");
     expect(row("topfi")!.querySelector("[aria-pressed]")).toBeNull();
-    expect(row("topfi")).toHaveTextContent("erscheint, wenn Topfi spricht");
-    const link = screen.getByRole("link", { name: "Einstellung von Topfi" });
+    expect(row("topfi")).toHaveAccessibleName("Topfi, wenn Topfi spricht");
+    fireEvent.click(row("topfi")!);
+    const link = inValues().getByRole("link", { name: /^Topfi einstellen/u });
     expect(link).toHaveAttribute("href", expect.stringContaining("topfi"));
-    expect(link).toHaveAttribute("title", "Einstellung von Topfi");
     fireEvent.click(link);
     expect(server.topfiSettingsOpened).toBe(1);
-    expect(row("topfi")).not.toHaveAttribute("aria-current");
   });
 
-  it("kommt mit „Hierher legen“ und lädt Szenen und Topfi neu", async () => {
+  it("kommt mit „Hinzufügen“ in den Entwurf, gleich verschiebbar, und zieht erst mit „Speichern“ um", async () => {
     await openScene("irl");
-    expect(away("topfi")).toHaveTextContent("liegt in „Gaming“");
-    const count = (path: string) => server.reads.filter((item) => item === path).length;
-    const before = [count("/overlays"), count("/topfi")];
-    fireEvent.click(button("Hierher legen: Topfi"));
+    expect(row("topfi")).toBeNull();
+    addHere("topfi");
     await waitFor(() => expect(row("topfi")).toHaveAttribute("aria-current", "true"));
-    expect(server.sent).toEqual([{ method: "PUT", path: "/topfi/overlay", body: { overlay: "irl" } }]);
-    await waitFor(() => expect([count("/overlays") > before[0]!, count("/topfi") > before[1]!]).toEqual([true, true]));
+    await waitFor(() => expect(row("topfi")).toHaveFocus());
+    expect(row("topfi")).toHaveAccessibleName("Topfi, zieht hierher");
     // Die Prozentwerte bleiben.
     expect(target("topfi")).toHaveStyle({ left: "60%", top: "30%", width: "20%" });
-    expect(away("topfi")).toBeNull();
+    drag("topfi", [50, 0]);
+    expect(server.sent).toEqual([]);
+    await save();
+    expect(contents()).toEqual([{ topfi: { placed: true, from: "main", x: { from: 60, to: 65 } } }]);
+    expect(server.scenes.map(({ topfi }) => topfi)).toEqual([false, true]);
+    expect(row("topfi")).toHaveAccessibleName("Topfi, wenn Topfi spricht");
+    expect(confirmLive).toHaveBeenCalledTimes(1);
   });
 
-  it("bleibt, wo er ist, solange er spricht", async () => {
+  it("bleibt im Entwurf, solange er spricht, und der Grund steht da", async () => {
     await openScene("irl");
     server.refuse = () => Response.json({ error: "topfi_busy" }, { status: 409 });
-    fireEvent.click(button("Hierher legen: Topfi"));
-    expect(await screen.findByText(/Topfi (spricht|spielt)/u)).toBeInTheDocument();
-    expect(away("topfi")).not.toBeNull();
-    expect(row("topfi")).toBeNull();
+    addHere("topfi");
+    await save();
+    expect(screen.getByText("Topfi spricht gerade. Versuch es gleich noch einmal. Nichts ist gespeichert.")).toBeInTheDocument();
+    expect(row("topfi")).toHaveAccessibleName("Topfi, zieht hierher");
+    server.refuse = null;
+    await save();
+    expect(contents()[1]).toEqual({ topfi: { placed: true, from: "main" } });
   });
 });
 
@@ -401,21 +395,8 @@ describe("Liste", () => {
     await waitFor(() => expect(rowNames()).toEqual(["Wortliste", "Topfi", "Raid"]));
     fireEvent.change(screen.getByLabelText("Platzierungen suchen"), { target: { value: "wort" } });
     expect(rowNames()).toEqual(["Wortliste"]);
-    expect(away("widget:8")).not.toBeNull();
     fireEvent.change(screen.getByLabelText("Platzierungen suchen"), { target: { value: "xyz" } });
     expect(screen.getByText("Nichts gefunden.")).toBeInTheDocument();
-    expect(screen.queryByText("Nicht in dieser Szene")).toBeNull();
-  });
-
-  it("zeigt „Nicht in dieser Szene“ mit nur einer Szene erst, wenn etwas darin liegt", async () => {
-    server.scenes = [scene()];
-    const { unmount } = await openScene("main");
-    expect(screen.queryByText("Nicht in dieser Szene")).toBeNull();
-    unmount();
-    server.widgets = [widget([])];
-    await openScene("main");
-    expect(screen.getByText("Nicht in dieser Szene")).toBeInTheDocument();
-    expect(away("widget:7")).not.toBeNull();
   });
 
   it("ist ohne Maus bedienbar", async () => {
@@ -432,19 +413,5 @@ describe("Liste", () => {
     expect(chosen).not.toHaveAttribute("aria-current");
     // Gehalten schaltet die Eingabetaste nicht hin und her.
     expect(fireEvent.keyDown(eye("widget:7"), { key: "Enter", repeat: true })).toBe(false);
-    expect(eye("widget:7").tabIndex).toBe(0);
-    expect(button("Hierher legen: Topfi").tabIndex).toBe(0);
-  });
-
-  it("springt zu einem Widget ohne Platz hier auf seine Zeile und schaltet nichts", async () => {
-    server.widgets = [widget([inBoth[0]!])];
-    const { show } = await openScene("irl");
-    fireEvent.change(screen.getByLabelText("Platzierungen suchen"), { target: { value: "raid" } });
-    show("irl", { id: 1, target: "widget:7" });
-    await waitFor(() => expect(away("widget:7")).toHaveFocus());
-    // Eine Taste darauf fügt nichts hinzu.
-    fireEvent.keyDown(away("widget:7")!, { key: "Enter" });
-    await settle();
-    expect(server.sent).toEqual([]);
   });
 });

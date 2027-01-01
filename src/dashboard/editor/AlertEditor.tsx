@@ -1,9 +1,7 @@
 import "../styles/editor.css";
 import { hasDirtyDrafts, useDraftRegistry } from "../shell/drafts";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { EVENT_TYPES, type CanvasSize } from "../../shared/types";
-import { sceneVoiceTimes, sceneWindows } from "../../shared/voice-parts-plan";
-import { overlayTiming } from "../../stage";
 import { CanvasStage } from "./CanvasStage";
 import { EditorIcon } from "./EditorIcon";
 import { LayerToolbar } from "./LayerToolbar";
@@ -15,11 +13,10 @@ import { LayerList } from "./LayerList";
 import { Timeline } from "./Timeline";
 import { FrameSettings } from "./FrameSettings";
 import type { SceneBackground } from "./SceneBackground";
-import { createPreviewPlayback, type PreviewPlayback } from "./playback";
-import { loadPreviewVoice } from "./preview-voice";
-import { eventLabels, NAMELESS_HINT, previewSpeech, resolveTimedScene, type EditorMedia } from "./preview";
+import { eventLabels, NAMELESS_HINT, type EditorMedia } from "./preview";
 import { useEditor } from "./hooks";
 import { editorSnapshotOf, type EditorStore } from "./store";
+import { usePreviewInput, usePreviewPlayback } from "./use-preview-playback";
 import { EMPTY_CLIP_HINT, useEmptyClip } from "./video-clip";
 import { CloseButton, closeDetailsOnEscape } from "../shell/close-details";
 import { Icon } from "../shell/icons";
@@ -45,13 +42,14 @@ interface AlertEditorProps {
   savedSceneSize: CanvasSize;
   /** Meldung nach „An Inhalt anpassen“; nur, wenn der Alert auch in weiteren Szenen an ist. */
   cropNotice?: string;
-  /** Warum der gespeicherte Alert nirgends zu sehen ist. */
+  /** Warum der gespeicherte Alert nirgends spielt. */
   nowhere?: string | null;
   onShowInScene?: () => void;
   backgroundPending: boolean;
   onBackgroundChange: (background: SceneBackground) => void;
 }
 
+const showIssue = (text: string): void => toast(text, "hint");
 const ZOOMS = ["25", "50", "75", "100"];
 const eventTypes = EVENT_TYPES.filter((type) => type !== "stream.online" && type !== "stream.offline");
 
@@ -76,41 +74,17 @@ export function AlertEditor({ store, media, voices, onClose, channelId, onOpenMe
   const conflict = useEditor(store, (snapshot) => snapshot.editorConflict);
   const editorOpen = useEditor(store, (snapshot) => snapshot.editorOpen);
   const zoom = useEditor(store, (snapshot) => snapshot.zoom);
-  const blockTerms = useEditor(store, (snapshot) => snapshot.blockTerms);
-  const voiceAudios = useEditor(store, (snapshot) => snapshot.voiceAudios);
-  const { type: previewType, state: previewState, media: previewMedia, extreme, testValues } = preview;
-  const playbackInput = useMemo(() => {
-    if (!doc) return null;
-    const scene = resolveTimedScene(doc, media, savedSceneSize,
-      { type: previewType, state: previewState, media: previewMedia, extreme, testValues }, blockTerms, voiceAudios);
-    const speech = previewSpeech(scene, doc, { type: previewType, state: previewState, extreme, testValues, blockTerms, audios: voiceAudios });
-    return { scene, speech, windows: sceneWindows(scene, overlayTiming), clips: sceneVoiceTimes(scene)?.clips, media };
-  }, [blockTerms, doc, extreme, media, previewMedia, previewState, previewType, savedSceneSize, testValues, voiceAudios]);
+  const previewState = preview.state;
   // Das Profilbild zeigt ohne Namen nie etwas, sein Haken zählt hier nicht. Fehlt nur ein Medium, liegt es nicht am Haken.
   const namelessLayers = doc?.layers.filter((layer) => layer.type !== "avatar") ?? [];
   const nothingNameless = previewState === "neutral" && namelessLayers.length > 0 &&
     !namelessLayers.some((layer) => layer.states.includes("neutral"));
-  const playbackRef = useRef<PreviewPlayback | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const emptyClip = useEmptyClip(rootRef, "[data-canvas]");
 
   useEffect(() => editorOpen && rootRef.current ? attachEditorKeys(rootRef.current, store) : undefined, [editorOpen, store]);
 
-  useEffect(() => {
-    const canvas = rootRef.current?.querySelector<HTMLElement>("[data-canvas]");
-    if (!canvas) return;
-    const playback = createPreviewPlayback(store, canvas, channelId === undefined ? undefined : {
-      load: (text, voice) => loadPreviewVoice(channelId, text, voice), onIssue: (text) => toast(text, "hint")
-    });
-    playbackRef.current = playback;
-    return () => { playback.dispose(); playbackRef.current = null; };
-  }, [channelId, store]);
-
-  useEffect(() => {
-    // The timeline may just have asked to wait (a shorter scene): the render that knows it follows at once.
-    if (store.getSnapshot().preview.waiting === preview.waiting) playbackRef.current?.update(playbackInput);
-  },
-    [playbackInput, preview.loop, preview.playing, preview.sound, preview.waiting, store]);
+  usePreviewPlayback(store, rootRef, usePreviewInput(store, media, savedSceneSize), { channelId, onIssue: showIssue });
 
   return <div ref={rootRef} className="editor-workspace" data-editor-workspace data-event={preview.type} hidden={!editorOpen}>
     <div className="editor-top">

@@ -1,264 +1,237 @@
-import { useId, useState, type KeyboardEvent, type MouseEvent } from "react";
-import type { OverlayInfo } from "../../shared/overlays";
-import type { WidgetView } from "../../shared/widgets";
+import { flushSync } from "react-dom";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { addsToSelection } from "../editor/layer-actions";
-import type { EditorAlert } from "../editor/preview";
-import { EventIcon } from "../event-log/icons";
-import { followView } from "../shell/Rail";
-import { hashOf } from "../shell/views";
-import { showBlockedText } from "../widgets/widget-texts";
+import { Icon } from "../shell/icons";
 import { onceClicked } from "./once-clicked";
-import { widgetTarget, type SceneTarget } from "./scene-geometry";
-import { alertInScene, scenesOfAlert, widgetInScene } from "./scene-places";
+import { isSavedShown, widgetSwitch } from "./scene-chosen";
+import { focusRow } from "./scene-focus";
+import { parseTarget, type SceneTarget } from "./scene-geometry";
+import { neighbourOf } from "./scene-places";
+import { rowLabel, rowTitle, type SceneRow } from "./scene-rows";
 import type { SceneSelection } from "./scene-selection";
-import { isTakenOutElsewhere, rowChange, type ElementRef } from "./scene-draft";
-import { inSceneText, rowChangeText } from "./scene-texts";
-import { selectOnKey } from "./SceneStage";
+import { ADD_BACK_LABEL, DROP_CHANGE_LABEL, EMPTY_SCENE_TEXT, REMOVE_LABEL, RESTORE_LABEL } from "./scene-texts";
+import { SceneIcon } from "./SceneIcon";
 import type { SceneEdits } from "./use-scene-draft";
 
 interface SceneListProps {
   sceneKey: string;
-  scenes: readonly OverlayInfo[] | undefined;
-  /** Auch die, die nicht in dieser Szene liegen. */
-  alerts: readonly EditorAlert[];
-  /** Auch die, die nicht in dieser Szene liegen. */
-  widgets: readonly WidgetView[];
-  topfiScene: string;
+  /** „in Gaming“ */
+  inScene: string;
+  /** Alles, was hier liegt, samt Entferntem. */
+  rows: readonly SceneRow[];
   /** Das zuletzt Gewählte. */
   selectedId: SceneTarget | null;
   selection: SceneSelection;
   /** Jeder Klick nimmt einen Alert dazu oder heraus, auch ohne Umschalt. */
   picksSeveral: boolean;
-  /** Was in dieser Szene an ist. */
-  onTargets: ReadonlySet<SceneTarget>;
-  isSolo: boolean;
-  edits: SceneEdits;
+  edits: Pick<SceneEdits, "isReady" | "isLocked" | "saved">;
   onSelect: (target: SceneTarget) => void;
   onToggle: (alertId: number) => void;
+  /** Umschalt mit Pfeil von einem Alert zum nächsten. */
+  onExtend: (from: number, to: number) => void;
   onPicksSeveral: (picksSeveral: boolean) => void;
-  onOpen: (alert: EditorAlert) => void;
-  onOpenWidget: (id: number) => void;
-  onSolo: (isSolo: boolean) => void;
-  onAddWidget: (widget: WidgetView) => void;
-  onAddAlert: (alert: EditorAlert) => void;
-  onMoveTopfi: () => void;
-  onOpenTopfiSettings: () => void;
+  onSwitch: (target: SceneTarget, on: boolean) => void;
+  /** `at`: die Zeile, von der es ausging. */
+  onTakeOut: (targets: readonly SceneTarget[], at: SceneTarget) => void;
+  /** „Zurückholen“ und „Wieder hinzufügen“. */
+  onPutBack: (target: SceneTarget) => void;
+  /** Die Änderung an etwas, das nebenan entfernt wurde. */
+  onDropChange: (target: SceneTarget) => void;
+  /** Nur in einer Spalte: Dort stehen die Einstellungen weit unter der Zeile. */
+  onOpenSettings?: () => void;
+  /** Der Knopf „Hinzufügen“ am Kopf. */
+  addAction: ReactNode;
+  /** Die Suche über der Liste. */
+  query: string;
+  onQuery: (query: string) => void;
 }
 
+const isAlertHere = ({ target, status }: SceneRow): boolean => typeof target === "number" && status === "here";
+
 /**
- * Was in der Szene liegt und was nicht. Das Auge schaltet nur im Entwurf; ein Klick auf die Zeile wählt aus.
+ * Was in der Szene liegt. Alles ändert nur den Entwurf; ein Klick auf die Zeile wählt aus. Für die Tabulatortaste ist die Liste
+ * ein Ziel: Darin führen die Pfeile, die Leertaste schaltet, Entf entfernt.
  */
-export function SceneList({ sceneKey, scenes, alerts, widgets, topfiScene, selectedId, selection, picksSeveral, onTargets, isSolo, edits,
-  onSelect, onToggle, onPicksSeveral, onOpen, onOpenWidget, onSolo, onAddWidget, onAddAlert, onMoveTopfi, onOpenTopfiSettings }: SceneListProps) {
-  const [query, setQuery] = useState("");
-  const { isReady, isLocked, switchOn, putAlert, topfiMoving } = edits;
-  /** Was sich an einer Zeile beim Speichern ändert, in Worten; der gespeicherte Stand trägt nichts davon. */
-  const changeOf = (ref: ElementRef) => {
-    const change = edits.isPeeking ? null : rowChange(edits.draft, edits.saved, ref);
-    return change && rowChangeText(change);
-  };
-  const nameOf = (key: string) => scenes?.find((scene) => scene.key === key)?.name;
-  const inScene = inSceneText(sceneKey, scenes);
-  /** Ob das Widget gespeichert hier eingeblendet ist. */
-  const isSavedShown = (widget: WidgetView) => edits.saved.widgets?.some((item) =>
-    item.record_id === widget.record_id && widgetInScene(item, sceneKey).shown) ?? false;
-  const matches = (name: string) => name.toLocaleLowerCase("de").includes(query.trim().toLocaleLowerCase("de"));
+export function SceneList({ sceneKey, inScene, rows, selectedId, selection, picksSeveral, edits, onSelect, onToggle, onExtend,
+  onPicksSeveral, onSwitch, onTakeOut, onPutBack, onDropChange, onOpenSettings, addAction, query, onQuery }: SceneListProps) {
+  const { isReady, isLocked, saved } = edits;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // Wer auf der Bühne wählt, sieht auch die Zeile. In einer Spalte rollte dafür die Seite.
+  const isColumn = onOpenSettings === undefined;
+  useEffect(() => {
+    if (!isColumn || selectedId === null) return;
+    scrollRef.current?.querySelector<HTMLElement>(".scene-list-row[aria-current]")?.scrollIntoView?.({ block: "nearest" });
+  }, [isColumn, selectedId]);
 
-  const found = widgets.filter(({ name }) => matches(name));
-  const here = found.filter((widget) => widgetInScene(widget, sceneKey).place !== null);
-  const away = found.filter((widget) => widgetInScene(widget, sceneKey).place === null);
-  const isAlertHere = (alert: EditorAlert) => alertInScene(alert, sceneKey).isPlaced;
-  const hereAlerts = alerts.filter((alert) => isAlertHere(alert) && matches(alert.name));
-  const awayAlerts = alerts.filter((alert) => !isAlertHere(alert) && matches(alert.name));
-  /** Steht an der Zeile, wenn der Alert mit dem Entwurf in keiner Szene an ist. */
-  const nowhereText = (alert: EditorAlert, isChanged: boolean) =>
-    scenesOfAlert(alert).length > 0 ? null : isChanged ? "dann nirgends zu sehen" : "nirgends zu sehen";
-  const isTopfiHere = topfiScene === sceneKey;
-  const topfiChange = changeOf({ kind: "topfi" });
-  const topfiText = topfiChange ?? "erscheint, wenn Topfi spricht";
-  const showsTopfi = matches("Topfi");
-  const isAwayEmpty = away.length === 0 && awayAlerts.length === 0 && (isTopfiHere || !showsTopfi);
-  const isEmpty = here.length === 0 && hereAlerts.length === 0 && !(isTopfiHere && showsTopfi);
+  const needle = query.trim().toLocaleLowerCase("de");
+  const shown = rows.filter(({ name }) => name.toLocaleLowerCase("de").includes(needle));
+  const has = (target: SceneTarget | null): target is SceneTarget => shown.some((row) => row.target === target);
+  /** Die eine Zeile, auf der die Tabulatortaste hält: wo der Fokus zuletzt war, nach einer neuen Auswahl diese. */
+  const [stop, setStop] = useState(selectedId);
+  const [seenSelected, setSeenSelected] = useState(selectedId);
+  if (seenSelected !== selectedId) {
+    setSeenSelected(selectedId);
+    if (selectedId !== null) setStop(selectedId);
+  }
+  const tabStop = has(stop) ? stop : has(selectedId) ? selectedId : shown[0]?.target;
 
-  /** Was jede wählbare Zeile hat. */
+  // Verschwindet die Zeile mit dem Fokus, geht er zur gewählten, sonst zur nächsten.
+  const held = useRef<SceneTarget | null>(null);
+  const before = useRef<readonly SceneTarget[]>([]);
+  useLayoutEffect(() => {
+    const now = shown.map(({ target }) => target);
+    const previous = before.current;
+    before.current = now;
+    const lost = held.current;
+    if (lost === null || now.includes(lost)) return;
+    held.current = null;
+    const at = document.activeElement;
+    if (at !== null && at !== document.body) return;
+    const next = selectedId !== null && now.includes(selectedId) ? selectedId : neighbourOf(previous, lost, now);
+    if (next !== null) focusRow(next);
+  });
+
+  const isBlocked = ({ widget, isOn }: SceneRow): boolean =>
+    widget !== undefined && widgetSwitch(widget, isOn, isSavedShown(saved.widgets, widget, sceneKey)).isBlocked;
   const pick = (event: Parameters<typeof addsToSelection>[0], target: SceneTarget): void => {
     if (typeof target === "number" && (picksSeveral || addsToSelection(event))) onToggle(target); else onSelect(target);
   };
-  const row = (target: SceneTarget) => ({
-    className: `scene-list-row${selection.includes(target) ? " is-selected" : ""}${isReady(target) ? "" : " is-disabled"}${onTargets.has(target) ? "" : " is-off"}`,
-    "data-target-id": target,
-    "aria-current": selectedId === target ? "true" as const : undefined,
-    tabIndex: 0,
-    onClick: (event: MouseEvent) => pick(event, target),
-    onKeyDown: (event: KeyboardEvent<HTMLElement>) => selectOnKey(event, () => pick(event, target))
-  });
+  const putBack = ({ target }: SceneRow): void => { if (!isLocked) onPutBack(target); };
+
+  function moveTo(event: KeyboardEvent, row: SceneRow, step: 1 | -1): void {
+    const at = shown.indexOf(row);
+    const following = step === 1 ? shown.slice(at + 1) : shown.slice(0, at).reverse();
+    const next = event.shiftKey ? isAlertHere(row) ? following.find(isAlertHere) : undefined : following[0];
+    if (!next) return;
+    if (event.shiftKey) onExtend(row.target as number, next.target as number);
+    // Mit „Mehrere wählen“ nimmt erst die Eingabetaste dazu.
+    else if (!picksSeveral) onSelect(next.target);
+    focusRow(next.target);
+  }
+
+  function handleKey(event: KeyboardEvent<HTMLElement>): void {
+    const from = event.target as HTMLElement;
+    const id = from.closest<HTMLElement>("[data-target-id]")?.dataset.targetId;
+    const row = id === undefined ? undefined : shown.find(({ target }) => target === parseTarget(id));
+    if (!row || event.altKey) return;
+    const { target, status, isOn } = row;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveTo(event, row, event.key === "ArrowDown" ? 1 : -1);
+    } else if (event.key === "Delete") {
+      event.preventDefault();
+      if (event.repeat || isLocked || status !== "here" || target === "topfi") return;
+      onTakeOut(selection.length > 1 && selection.includes(target) ? selection : [target], target);
+    } else if (from.closest("button")) {
+      // Eine Taste auf einem Knopf gehört dem Knopf.
+    } else if (event.key === " ") {
+      event.preventDefault();
+      if (!event.repeat && !isLocked && status === "here" && target !== "topfi" && !isBlocked(row)) onSwitch(target, !isOn);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (event.repeat) return;
+      if (status === "removed") putBack(row);
+      else if (onOpenSettings && !picksSeveral && !addsToSelection(event)) {
+        // In einer Spalte stehen sie weiter unten; erst gezeichnet gibt es ihre Überschrift.
+        flushSync(() => onSelect(target));
+        onOpenSettings();
+      } else pick(event, target);
+    }
+  }
+
+  const groups = [["Widgets", ({ target }: SceneRow) => typeof target === "string" && target !== "topfi"],
+    ["Topfi", ({ target }: SceneRow) => target === "topfi"], ["Alerts", ({ target }: SceneRow) => typeof target === "number"]] as const;
 
   return <>
-    <div className="scene-list-head"><h2>In dieser Szene</h2>
-      {alerts.filter(isAlertHere).length > 1 && <button type="button" className="scene-pick-several" data-scene-several aria-pressed={picksSeveral}
-        title="Mehrere wählen (oder Umschalt-Klick)" onClick={() => onPicksSeveral(!picksSeveral)}>Mehrere wählen</button>}
-    </div>
+    <div className="scene-list-head"><h2>In dieser Szene</h2>{addAction}</div>
     <div className="scene-list-tools">
+      <Icon name="search" size={16} />
       <input type="search" aria-label="Platzierungen suchen" placeholder="Suchen" value={query}
-        onChange={(event) => setQuery(event.currentTarget.value)} />
-      <button type="button" className="btn-small" data-scene-solo disabled={!isSolo && selectedId === null}
-        onClick={() => onSolo(!isSolo)}>{isSolo ? "Im Editor alle zeigen" : `Im Editor nur ${selection.length > 1 ? "diese" : "diesen"} zeigen`}</button>
+        onChange={(event) => onQuery(event.currentTarget.value)} />
     </div>
-    <p className="scene-legend"><span><EyeIcon isOpen />an in dieser Szene</span><span><EyeIcon isOpen={false} />aus</span></p>
-    <div className="scene-list-rows">
-      {here.length > 0 && <h3>Widgets</h3>}
-      {here.map((widget) => {
-        const target = widgetTarget(widget);
-        const isOn = onTargets.has(target);
-        const change = changeOf({ kind: "widget", record_id: widget.record_id });
-        const reason = isOn ? null : showBlockedText(widget);
-        const state = change ?? (isOn ? "eingeblendet" : reason ?? "ausgeblendet");
-        return <div key={target} {...row(target)} role="group"
-          aria-label={`${widget.name}, ${state}${change && reason ? `, ${reason}` : ""}`}>
-          <WidgetEye widget={widget} isOn={isOn} isSavedOn={isSavedShown(widget)} isLocked={isLocked} inScene={inScene}
-            change={change ?? undefined}
-            onSwitch={(on) => switchOn([target], on)} />
-          <WidgetOpen widget={widget} isLocked={isLocked} onOpen={onOpenWidget} />
-        </div>;
-      })}
-      {isTopfiHere && showsTopfi && <div {...row("topfi")} role="group" aria-label={`Topfi, ${topfiText}`}>
-        <span className="scene-eye-space" />
-        <div className="scene-list-title"><strong>Topfi</strong><span className="scene-list-sub">
-          {topfiChange ? <Mark text={topfiText} /> : topfiText}</span></div>
-        <a className="scene-open" href={hashOf("topfi")} aria-label="Einstellung von Topfi" title="Einstellung von Topfi" onClick={(event) => {
-          event.stopPropagation();
-          followView(event, onOpenTopfiSettings);
-        }}><EditIcon /></a>
-      </div>}
-      {hereAlerts.length > 0 && <h3>Alerts</h3>}
-      {hereAlerts.map((alert) => {
-        const { id, name } = alert;
-        const isOn = onTargets.has(id);
-        const rule = alert.used_by?.[0] as { name: string; event?: string } | undefined;
-        const onText = isOn ? "läuft hier" : "aus";
-        const change = changeOf({ kind: "alert", record_id: alert.record_id });
-        const status = change ?? onText;
-        const nowhere = nowhereText(alert, change !== null);
-        const detail = nowhere ?? rule?.name ?? "in keiner Regel";
-        const isMarked = selection.includes(id) && (picksSeveral || selection.length > 1);
-        return <div key={id} {...row(id)} role="group" aria-label={`${name}, ${status}${nowhere ? `, ${nowhere}` : ""}${isMarked ? ", gewählt" : ""}`}>
-          <Eye isOn={isOn} isLocked={isLocked} label={`${name} ${inScene} ${isOn ? "ausschalten" : "einschalten"}`}
-            onSwitch={(on) => switchOn([id], on)} />
-          {rule ? <EventIcon type={rule.event} /> : <span className="ev-icon" aria-hidden="true" />}
-          <div className="scene-list-title"><strong title={name}>{name}</strong>
-            <span className={`scene-list-sub${nowhere ? " scene-list-wrap" : ""}`} title={`${status} · ${detail}`}>
-              {change ? <Mark text={status} /> : status}{` · ${detail}`}</span></div>
-          <AlertOpen alert={alert} isLocked={isLocked} onOpen={onOpen} />
-        </div>;
-      })}
-      {isEmpty && <p className="scene-list-none">{query.trim() === "" ? "Hier liegt noch nichts." : "Nichts gefunden."}</p>}
-    </div>
-    {/* Mit mehreren Szenen steht die Gruppe immer da: Dort sucht man, was hier fehlt. */}
-    {(!isAwayEmpty || (query.trim() === "" && (scenes?.length ?? 1) > 1)) && <>
-      <div className="scene-list-head"><h2>Nicht in dieser Szene</h2></div>
-      <div className="scene-list-rows">
-        {away.map((widget) => {
-          const change = changeOf({ kind: "widget", record_id: widget.record_id });
-          return <div key={widget.id} className="scene-away-row" data-away-id={widgetTarget(widget)} role="group"
-            aria-label={`${widget.name}, nicht in dieser Szene${change ? `, ${change}` : ""}`} tabIndex={-1}>
-            <div className="scene-list-title"><strong title={widget.name}>{widget.name}</strong>
-              <span className="scene-list-sub">{change ? <Mark text={change} /> : "Widget"}</span></div>
-            <button type="button" className="scene-list-action" aria-label={`Hinzufügen: ${widget.name}`} aria-disabled={isLocked || undefined}
-              {...onceClicked(() => { if (!isLocked) onAddWidget(widget); })}>Hinzufügen</button>
-            <WidgetOpen widget={widget} isLocked={isLocked} onOpen={onOpenWidget} />
+    <div className="scene-list-scroll" ref={scrollRef}>
+      <div className="scene-list-rows" onKeyDown={handleKey} onFocus={(event) => {
+        const id = (event.target as HTMLElement).closest<HTMLElement>("[data-target-id]")?.dataset.targetId;
+        held.current = id === undefined ? null : parseTarget(id);
+        if (id !== undefined) setStop(parseTarget(id));
+      }}>
+        {groups.map(([title, isIn]) => {
+          const found = shown.filter(isIn);
+          return found.length > 0 && <div key={title} role="group" aria-label={title}>
+            <div className="scene-list-group"><h3>{title}</h3>
+              {title === "Alerts" && rows.filter(isAlertHere).length > 1 &&
+                <button type="button" className="scene-pick-several" data-scene-several aria-pressed={picksSeveral}
+                  title="Mehrere wählen (oder Umschalt-Klick)" onClick={() => onPicksSeveral(!picksSeveral)}>Mehrere wählen</button>}
+            </div>
+            {found.map((row) => {
+              const { target, name, status, isOn } = row;
+              const isSelected = selection.includes(target);
+              const isMarked = isSelected && typeof target === "number" && (picksSeveral || selection.length > 1);
+              return <div key={target} role="group" aria-label={rowLabel(row, isMarked)} data-target-id={target}
+                className={`scene-list-row${isSelected ? " is-selected" : ""}${isReady(target) ? "" : " is-disabled"}`}
+                data-state={status === "here" ? isOn ? undefined : "off" : status} aria-current={selectedId === target ? "true" : undefined}
+                tabIndex={target === tabStop ? 0 : -1} onClick={(event: MouseEvent) => pick(event, target)}>
+                {status === "here" && target !== "topfi"
+                  ? <Eye row={row} isLocked={isLocked || isBlocked(row)} inScene={inScene} onSwitch={(on) => onSwitch(target, on)} />
+                  : <span className="scene-eye-space" />}
+                <SceneIcon icon={row.icon} size={16} />
+                <div className="scene-list-title" data-removed={status === "removed" || undefined}><strong title={name}>{name}</strong><RowState row={row} /></div>
+                {onOpenSettings && selectedId === target && <button type="button" className="scene-list-action" tabIndex={-1}
+                  aria-label={`Einstellungen: ${name}`} onClick={(event) => { event.stopPropagation(); onOpenSettings(); }}>Einstellungen</button>}
+                {status === "here" && target !== "topfi" && <RowButton icon="close" label={`${REMOVE_LABEL}: ${name}`} isLocked={isLocked}
+                  onRun={() => onTakeOut([target], target)} />}
+                {status === "removed" && <RowButton icon="undo" label={`${RESTORE_LABEL}: ${name}`} isLocked={isLocked} onRun={() => putBack(row)} />}
+                {status === "taken_out" && <div className="scene-row-ways">
+                  <RowWay label={ADD_BACK_LABEL} name={name} isLocked={isLocked} onRun={() => putBack(row)} />
+                  <RowWay label={DROP_CHANGE_LABEL} name={name} isLocked={isLocked} onRun={() => onDropChange(target)} />
+                </div>}
+              </div>;
+            })}
           </div>;
         })}
-        {!isTopfiHere && showsTopfi && <div className="scene-away-row" data-away-id="topfi" role="group" aria-label="Topfi, nicht in dieser Szene"
-          tabIndex={-1}>
-          <div className="scene-list-title"><strong>Topfi</strong>
-            <span className="scene-list-sub">liegt in „{nameOf(topfiScene) ?? "einer anderen Szene"}“</span></div>
-          <button type="button" className="scene-list-action" aria-label="Hierher legen: Topfi" aria-disabled={topfiMoving || isLocked || undefined}
-            {...onceClicked(() => { if (!isLocked) onMoveTopfi(); })}>Hierher legen</button>
-          {/* Ohne Stift: Der Platz bleibt frei, damit die Knöpfe davor bündig stehen. */}
-          <span className="scene-open" aria-hidden="true" />
-        </div>}
-        {awayAlerts.map((alert) => {
-          const { id, name } = alert;
-          const change = changeOf({ kind: "alert", record_id: alert.record_id });
-          const isTakenOut = !edits.isPeeking && isTakenOutElsewhere(edits.draft, edits.saved, alert.record_id);
-          const detail = isTakenOut ? "deine Änderung ist nicht gespeichert" : nowhereText(alert, change !== null);
-          return <div key={id} className="scene-away-row" data-away-id={id} data-taken-out={isTakenOut || undefined} role="group"
-            aria-label={`${name}, nicht in dieser Szene${change ? `, ${change}` : ""}${detail ? `, ${detail}` : ""}`} tabIndex={-1}>
-            <div className="scene-list-title"><strong title={name}>{name}</strong>
-              <span className={`scene-list-sub${detail ? " scene-list-wrap" : ""}`}>
-                {change ? <Mark text={change} /> : "Alert"}{detail && ` · ${detail}`}</span></div>
-            <button type="button" className="scene-list-action" aria-label={`Hinzufügen: ${name}`} aria-disabled={isLocked || undefined}
-              {...onceClicked(() => { if (!isLocked) onAddAlert(alert); })}>Hinzufügen</button>
-            {isTakenOut && <button type="button" className="scene-list-action" aria-label={`Änderung verwerfen: ${name}`}
-              aria-disabled={isLocked || undefined} {...onceClicked(() => {
-                if (isLocked) return;
-                // Der Knopf verschwindet, die Zeile bleibt.
-                document.querySelector<HTMLElement>(`[data-scene-list] [data-away-id="${String(id)}"]`)?.focus({ preventScroll: true });
-                putAlert(alert, false);
-              })}>Verwerfen</button>}
-            <AlertOpen alert={alert} isLocked={isLocked} onOpen={onOpen} />
-          </div>;
-        })}
-        {isAwayEmpty && <p className="scene-list-none">Alle Alerts, Widgets und Topfi liegen hier.</p>}
+        {shown.length === 0 && <p className="scene-list-none">{needle === "" ? EMPTY_SCENE_TEXT : "Nichts gefunden."}</p>}
       </div>
-    </>}
+    </div>
   </>;
 }
 
-/** Der Inhalt der Zeile eines Widgets. Lässt es sich nicht einblenden, steht dort, warum. */
-function WidgetEye({ widget, isOn, isSavedOn, isLocked, inScene, change, onSwitch }: {
-  widget: WidgetView; isOn: boolean; isSavedOn: boolean; isLocked: boolean; inScene: string;
-  /** Was sich beim Speichern ändert. */
-  change: string | undefined;
-  onSwitch: (on: boolean) => void;
-}) {
-  const stateId = useId();
-  const { name } = widget;
-  const reason = showBlockedText(widget);
-  // Ausblenden geht immer, ebenso zurück zum gespeicherten Stand: Das schickt nichts.
-  const isBlocked = !isOn && !isSavedOn && reason !== null;
-  return <>
-    <Eye isOn={isOn} isLocked={isLocked || isBlocked} describedBy={!isOn && reason !== null ? stateId : undefined}
-      label={`${name} ${inScene} ${isOn ? "ausblenden" : "einblenden"}`} onSwitch={onSwitch} />
-    <div className="scene-list-title"><strong title={name}>{name}</strong>
-      {/* Der Grund hält seinen Platz auch, solange es eingeblendet ist: Sonst spränge die Liste beim Ausblenden. */}
-      <span className="scene-list-sub scene-list-state" data-reserve={reason ?? undefined}><span aria-live="polite">
-        {change ? <><Mark text={change} />{!isOn && reason !== null && <> · <span id={stateId}>{reason}</span></>}</>
-          : <span id={stateId}>{isOn ? "eingeblendet" : reason ?? "ausgeblendet"}</span>}</span></span></div>
-  </>;
+/** Unter dem Namen: die erste Änderung als Marke, sonst der Zustand. Alles zusammen steht im Titel und im Namen der Zeile. */
+function RowState({ row }: { row: SceneRow }) {
+  const { target, marks, state, reason, nowhere, isNewlyNowhere, status } = row;
+  const title = rowTitle(row);
+  if (isNewlyNowhere && status !== "taken_out") {
+    return <span className="scene-list-sub scene-nowhere" title={title}><Icon name="warning" size={14} />{nowhere}</span>;
+  }
+  // Neben einer Marke ist für mehr kein Platz. Nur der Grund bleibt im Dokument, weil das Auge auf ihn zeigt.
+  const isMarked = marks.length > 0 && status === "here";
+  return <span className={`scene-list-sub${isMarked ? " is-marked" : ""}`} title={title}>
+    {marks.length > 0 && <><span className="draft-mark">{marks[0]}</span>{marks.length > 1 && <span className="scene-more">+{marks.length - 1}</span>}</>}
+    {!isMarked && [state, nowhere].filter(Boolean).map((text, index) => <span key={text}>{(index > 0 || marks.length > 0) && " · "}{text}</span>)}
+    {reason && <>{!isMarked && " · "}<span id={reasonId(target)} className={isMarked ? "sr-only" : undefined}>{reason}</span></>}
+  </span>;
 }
 
-/** Der Stift eines Alerts führt in den Alert-Editor. */
-function AlertOpen({ alert, isLocked, onOpen }: { alert: EditorAlert; isLocked: boolean; onOpen: (alert: EditorAlert) => void }) {
-  return <button type="button" className="scene-open" data-scene-open={alert.id} aria-label="Öffnen" title="Öffnen" aria-disabled={isLocked || undefined}
-    onClick={(event) => { event.stopPropagation(); if (!isLocked) onOpen(alert); }}><EditIcon /></button>;
+const reasonId = (target: SceneTarget): string => `scene-reason-${String(target)}`;
+
+function RowButton({ icon, label, isLocked, onRun }: { icon: "close" | "undo"; label: string; isLocked: boolean; onRun: () => void }) {
+  return <button type="button" className={icon === "close" ? "scene-row-remove" : "scene-row-restore"} tabIndex={-1} aria-label={label} title={label}
+    data-scene-restore={icon === "undo" ? "" : undefined} aria-disabled={isLocked || undefined}
+    {...onceClicked(() => { if (!isLocked) onRun(); })}><Icon name={icon} size={16} /></button>;
 }
 
-/** Der Stift eines Widgets führt zu seinen Einstellungen unter „Widgets“. */
-function WidgetOpen({ widget, isLocked, onOpen }: { widget: WidgetView; isLocked: boolean; onOpen: (id: number) => void }) {
-  const label = `${widget.name} bearbeiten`;
-  return <button type="button" className="scene-open" aria-label={label} title={label} aria-disabled={isLocked || undefined}
-    onClick={(event) => { event.stopPropagation(); if (!isLocked) onOpen(widget.id); }}><EditIcon /></button>;
-}
-
-/** Wie „Entwurf“ bei Regeln: ein Kästchen um die Worte, nicht nur eine Farbe. */
-function Mark({ text }: { text: string }) {
-  return <span className="draft-mark">{text}</span>;
+function RowWay({ label, name, isLocked, onRun }: { label: string; name: string; isLocked: boolean; onRun: () => void }) {
+  return <button type="button" className="scene-list-action" tabIndex={-1} aria-label={`${label}: ${name}`} aria-disabled={isLocked || undefined}
+    {...onceClicked(() => { if (!isLocked) onRun(); })}>{label}</button>;
 }
 
 /** Der Schalter für diese Szene, `aria-pressed` heißt an. Gesperrt bleibt er fokussierbar, damit sein Grund zu hören ist. */
-function Eye({ isOn, isLocked, label, describedBy, onSwitch }: {
-  isOn: boolean; isLocked: boolean; label: string; describedBy?: string; onSwitch: (on: boolean) => void;
+function Eye({ row: { target, name, isOn, reason }, isLocked, inScene, onSwitch }: {
+  row: SceneRow; isLocked: boolean; inScene: string; onSwitch: (on: boolean) => void;
 }) {
-  return <button type="button" className="scene-eye" aria-pressed={isOn} aria-label={label} title={label} aria-describedby={describedBy}
-    aria-disabled={isLocked || undefined} {...onceClicked(() => { if (!isLocked) onSwitch(!isOn); })}><EyeIcon isOpen={isOn} /></button>;
-}
-
-function EditIcon() {
-  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"
-    strokeLinejoin="round" aria-hidden="true" focusable="false">
-    <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16Z" /><path d="m13.5 6.5 4 4" />
-  </svg>;
+  const label = `${name} ${inScene} ${isOn ? "ausschalten" : "einschalten"}`;
+  return <button type="button" className="scene-eye" tabIndex={-1} aria-pressed={isOn} aria-label={label} title={label}
+    aria-describedby={reason === null ? undefined : reasonId(target)} aria-disabled={isLocked || undefined}
+    {...onceClicked(() => { if (!isLocked) onSwitch(!isOn); })}><EyeIcon isOpen={isOn} /></button>;
 }
 
 function EyeIcon({ isOpen }: { isOpen: boolean }) {

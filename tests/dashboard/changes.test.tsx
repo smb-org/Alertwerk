@@ -635,7 +635,7 @@ describe("Widgets", () => {
     const check = plan({ elements: [{ ...found, status: "limited", issues: [{ code: "address_missing" }] }],
       counts: { full: 0, limited: 1, impossible: 0 } });
     const calls = api((call) => standard(call, [widget("delete")], check));
-    setOpenChanges(() => true);
+    setOpenChanges((then) => then());
     const view = open();
     act(() => toastDeleted("1234", "Widget gelöscht.", { kind: "widget", key: "w-1" }));
     await click(screen.getByRole("button", { name: "Rückgängig" }));

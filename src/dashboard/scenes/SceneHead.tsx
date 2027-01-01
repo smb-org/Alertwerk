@@ -1,142 +1,40 @@
-/** Kopf des Szenen-Editors: Weg zurück, Name mit „Umbenennen“, Adresse und Löschen. */
-import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
-import { flushSync } from "react-dom";
-import { useQueryClient } from "@tanstack/react-query";
-import { OVERLAY_NAME_MAX, type OverlayInfo } from "../../shared/overlays";
-import { ApiError } from "../data/api";
-import { keys } from "../data/keys";
-import { discardDraft } from "../shell/drafts";
-import { confirmLive } from "../shell/live-ask";
+/** Kopf des Szenen-Editors: Weg zurück, Name und was für den ganzen Editor gilt. */
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { Icon } from "../shell/icons";
 import { followView } from "../shell/Rail";
-import { toast } from "../shell/toast";
 import { hashOf } from "../shell/views";
-import { useSceneWrites } from "./scene-data";
-import { MAIN_SCENE } from "./scene-places";
-import { TOPFI_BLOCKS_DELETE_TEXT } from "./scene-texts";
-import { SceneUrlField, useSceneUrlCopy } from "./SceneUrl";
-import { useDeleteScene } from "./use-delete-scene";
+import { focusSelection } from "./scene-focus";
 
-export interface SceneHeadProps {
-  channelId: string;
-  sceneKey: string;
-  /** Fehlt nur bei der ersten Szene, solange die Liste nicht geladen ist. */
-  info?: OverlayInfo;
-  /** Owner und Admin: Nur sie dürfen eine neue Adresse geben. */
-  isOwner: boolean;
+export function SceneHead({ name, active, headingRef, isPeeking, isDirty, isBusy, onShowSaved, onOpenList, children }: {
+  name: string;
   active: boolean;
-  hasTopfi: boolean;
-  /** Neben der ersten gibt es weitere Szenen. */
-  hasFurtherScenes: boolean;
-  /** Die Szene wird gerade gespeichert oder neu geladen; ihre Revision hier ist dann vielleicht schon überholt. */
-  isLocked: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
+  /** „Gespeicherten Stand zeigen“ ist gedrückt. */
+  isPeeking: boolean;
+  /** Nur mit Ungespeichertem gibt es einen anderen Stand zu zeigen. */
+  isDirty: boolean;
+  /** Gerade wird gespeichert oder neu geladen. */
+  isBusy: boolean;
+  onShowSaved: (isShown: boolean) => void;
   onOpenList: () => void;
-}
+  /** Rechts außen: „Testen“. */
+  children?: ReactNode;
+}) {
+  // „Speichern“ und „Verwerfen“ im Seitenkopf werden beim Speichern gesperrt und verschwinden mit dem letzten Ungespeicherten.
+  // Hat einer davon den Fokus, geht er vorher in die Szene zurück.
+  const wasDirty = useRef(isDirty);
+  useLayoutEffect(() => {
+    const isLeaving = isBusy || (wasDirty.current && !isDirty);
+    wasDirty.current = isDirty;
+    if (isLeaving && document.activeElement?.closest(".savebar")) focusSelection({ preventScroll: true });
+  }, [isBusy, isDirty]);
 
-export function SceneHead({ channelId, sceneKey, info, isOwner, active, hasTopfi, hasFurtherScenes, isLocked, headingRef, onOpenList }: SceneHeadProps) {
-  const queryClient = useQueryClient();
-  const { renameScene, rotateScene } = useSceneWrites(channelId);
-  const { remove, isDeleting } = useDeleteScene(channelId);
-  const { copy, isCopying, manual } = useSceneUrlCopy(channelId, sceneKey, info?.url);
-  const isMain = sceneKey === MAIN_SCENE;
-  const name = info?.name ?? "Erste Szene";
-  /** Der getippte Name, `null` ohne offenes Feld. */
-  const [draft, setDraft] = useState<string | null>(null);
-  const [isRefused, setIsRefused] = useState(false);
-  /** Die Szene, wie sie beim Öffnen des Felds war. */
-  const openedAs = useRef<OverlayInfo | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const renameRef = useRef<HTMLButtonElement>(null);
-  const wasRenaming = useRef(false);
-  const isRenaming = draft !== null;
-  const hasTopfiInside = hasTopfi || info?.topfi === true;
-
-  useEffect(() => {
-    if (isRenaming) inputRef.current?.select();
-    // Mit dem Feld verschwindet, was den Fokus hatte.
-    else if (wasRenaming.current && document.activeElement === document.body) renameRef.current?.focus({ preventScroll: true });
-    wasRenaming.current = isRenaming;
-  }, [isRenaming]);
-
-  function openRename(): void {
-    openedAs.current = info ?? null;
-    setDraft(name);
-  }
-
-  function closeRename(): void {
-    setDraft(null);
-    setIsRefused(false);
-  }
-
-  async function rename(event: FormEvent): Promise<void> {
-    event.preventDefault();
-    if (!info || draft === null || isLocked || renameScene.isPending) return;
-    const next = draft.trim();
-    if (next === info.name) { closeRename(); return; }
-    // Hat inzwischen jemand anderes umbenannt, gilt der Stand vom Öffnen: Der Server meldet den Konflikt, statt dass der
-    // fremde Name verschwindet. Stieg nur die Revision, etwa durch eine neue Größe, ist es keiner.
-    const opened = openedAs.current;
-    const scene = opened && (opened.name !== info.name || opened.record_id !== info.record_id) ? opened : info;
-    try {
-      if (await renameScene.run({ scene, name: next })) closeRename();
-    } catch (error) {
-      if (error instanceof ApiError && (error.code === "revision_conflict" || error.code === "record_identity_conflict")) {
-        // Das Feld verdeckt den Namen. Geschlossen steht der neue da, und das nächste Öffnen geht von ihm aus.
-        closeRename();
-        void queryClient.invalidateQueries({ queryKey: keys.overlays(channelId) });
-      } else setIsRefused(true);
-    }
-  }
-
-  async function rotate(): Promise<void> {
-    const ok = confirmLive("rotate",
-      `Neue Adresse für „${name}“ erzeugen? Die alte Browserquelle in OBS zeigt dann nichts mehr.`);
-    if (ok !== true && !(await ok)) return;
-    try {
-      if (await rotateScene.run({ key: sceneKey })) toast("Neue Adresse erzeugt. Kopiere sie in die Browserquelle.");
-    } catch { /* Die Meldung steht schon. */ }
-  }
-
-  async function deleteShown(): Promise<void> {
-    if (!info) return;
-    await remove(info, () => {
-      // Wer inzwischen woanders ist, bleibt dort und behält seinen Entwurf.
-      if (window.location.hash !== hashOf("scene", sceneKey)) return;
-      // Sofort, sonst fragte der Wechsel zur Liste nach dem Entwurf der gelöschten Szene.
-      flushSync(() => discardDraft("scene"));
-      onOpenList();
-    });
-  }
-
-  return <div className="scene-head" data-scene-head data-renaming={isRenaming ? "" : undefined}>
-    <div className="scene-head-name">
-      <a className="scene-back" href={hashOf("scene")} onClick={(event) => followView(event, onOpenList)}>Szenen</a>
-      <h1 className={isRenaming ? "panel-title sr-only" : "panel-title"} data-panel-heading="scene" ref={headingRef} tabIndex={-1}
-        title={name}>{name}</h1>
-      {isRenaming && active ? <form className="scene-rename" onSubmit={(event) => { void rename(event); }}>
-        <input ref={inputRef} type="text" aria-label="Name der Szene" autoComplete="off" maxLength={OVERLAY_NAME_MAX} value={draft}
-          aria-invalid={isRefused} onChange={(event) => { setDraft(event.currentTarget.value); setIsRefused(false); }}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
-            event.preventDefault();
-            closeRename();
-          }} />
-        <button type="submit" disabled={isLocked || renameScene.isPending}>Speichern</button>
-        <button type="button" onClick={closeRename}>Abbrechen</button>
-      </form> : active && <button ref={renameRef} type="button" disabled={!info || isLocked} onClick={openRename}>Umbenennen</button>}
-    </div>
-    {active && <div className="scene-head-actions">
-      <button type="button" data-copy-overlay-url disabled={isCopying || (info !== undefined && !info.url)}
-        onClick={() => { void copy(); }}>URL kopieren</button>
-      {isOwner && <button type="button" disabled={isLocked || rotateScene.isPending}
-        onClick={() => { void rotate(); }}>Neue Adresse</button>}
-      {isMain ? hasFurtherScenes && <span className="scene-head-reason">Die erste Szene lässt sich nicht löschen.</span> : <>
-        <button type="button" className="scene-delete" disabled={!info || isLocked || hasTopfiInside || isDeleting}
-          aria-describedby={hasTopfiInside ? "scene-delete-blocked" : undefined}
-          onClick={() => { void deleteShown(); }}>Szene löschen</button>
-        {hasTopfiInside && <span id="scene-delete-blocked" className="scene-head-reason">{TOPFI_BLOCKS_DELETE_TEXT}</span>}
-      </>}
-      {manual && <SceneUrlField className="scene-head-url" name={name} url={manual} />}
-    </div>}
+  return <div className="scene-head" data-scene-head>
+    <a className="scene-back" href={hashOf("scene")} onClick={(event) => followView(event, onOpenList)}>Szenen</a>
+    <Icon name="scenes" />
+    <h1 className="panel-title" data-panel-heading="scene" ref={headingRef} tabIndex={-1} title={name}>{name}</h1>
+    {active && <button type="button" className="scene-show-saved" data-scene-show-saved aria-pressed={isPeeking} disabled={!isDirty}
+      onClick={() => onShowSaved(!isPeeking)}>Gespeicherten Stand zeigen</button>}
+    {children}
   </div>;
 }

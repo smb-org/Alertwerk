@@ -4,7 +4,7 @@ import { getDraftSnapshot } from "../../src/dashboard/shell/drafts";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import type { OverlayInfo } from "../../src/shared/overlays";
 import { fakeHistory } from "./fake-history";
-import { sceneAlert } from "./scene-test-utils";
+import { sceneAlert, answerLeave, leaveQuestion } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
 const main: OverlayInfo = { key: "main", record_id: null, revision: null, name: "Gaming", w: 1920, h: 1080,
@@ -218,7 +218,7 @@ describe("Liste der Szenen", () => {
       open();
       await waitFor(async () => {
         await remove("irl", "IRL");
-        expect(asked.at(-1)).toBe(`${question}\n1 Alert läuft nur hier und ist dann nirgends zu sehen.`);
+        expect(asked.at(-1)).toBe(`${question}\n1 Alert ist nur hier eingeschaltet und spielt dann nirgends.`);
       });
     });
 
@@ -232,7 +232,7 @@ describe("Liste der Szenen", () => {
       expect(asked).toEqual([]);
       await act(async () => { finish(); });
       await gone("irl");
-      expect(asked).toEqual([`${question}\n1 Alert läuft nur hier und ist dann nirgends zu sehen.`]);
+      expect(asked).toEqual([`${question}\n1 Alert ist nur hier eingeschaltet und spielt dann nirgends.`]);
       expect(posted).toHaveLength(1);
     });
 
@@ -242,7 +242,7 @@ describe("Liste der Szenen", () => {
       open();
       await remove("irl", "IRL");
       await waitFor(() => expect(asked).toEqual([
-        `${question}\nOb Alerts nur hier laufen und dann nirgends zu sehen sind, ließ sich nicht prüfen.`]));
+        `${question}\nOb Alerts danach nirgends spielen, ließ sich nicht prüfen.`]));
       expect(posted).toEqual([]);
     });
 
@@ -265,13 +265,13 @@ describe("Liste der Szenen", () => {
         if (String(input).endsWith("/content")) { await gate; return new Response(null, { status: 204 }); }
         return serve(input, init);
       }));
-      vi.stubGlobal("confirm", vi.fn(() => true));
       const { browser } = open("#szenen/irl");
       const preset = () => document.querySelector<HTMLElement>("[data-box-preset]")!;
       await waitFor(() => expect(preset()).toBeEnabled());
       fireEvent.change(preset(), { target: { value: "1:1" } });
       await act(async () => { fireEvent.click(document.querySelector("[data-page-save]")!); });
       await browser.type("#szenen");
+      await answerLeave("Verwerfen");
       const button = within(await row("irl")).getByRole("button", { name: "IRL löschen" });
       expect(button).toBeDisabled();
       await act(async () => { finish(); });
@@ -450,23 +450,22 @@ describe("Bestätigte Rückfrage verwirft den Entwurf der Größe", () => {
     await row("main");
     await browser.type("#szenen/main");
     await dirty();
-    const confirm = vi.fn(() => true);
-    vi.stubGlobal("confirm", confirm);
     await leave(browser);
+    await answerLeave("Verwerfen");
     await row("main");
     expect(window.location.hash).toBe("#szenen");
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(false);
     await browser.type("#live");
     await browser.type("#szenen/main");
     await waitFor(() => expect(sizeField()).toHaveValue("16:9"));
-    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(leaveQuestion()).toBeNull();
   });
 
   it("behält ihn, wenn man bleibt", async () => {
     const { browser } = open("#szenen/main");
     await dirty();
-    vi.stubGlobal("confirm", vi.fn(() => false));
     await browser.type("#szenen");
+    await answerLeave("Abbrechen");
     expect(window.location.hash).toBe("#szenen/main");
     expect(sizeField()).toHaveValue("9:16");
     expect(getDraftSnapshot().get("scene")?.dirty).toBe(true);
