@@ -9,9 +9,9 @@ import type { OverlayInfo } from "../../src/shared/overlays";
 import { renderSceneSection, sceneAlert } from "./scene-test-utils";
 import { renderDashboard } from "./test-utils";
 
-const NOWHERE = "In keiner Szene eingeschaltet, ist nirgends zu sehen";
+const NOWHERE = "In keiner Szene eingeschaltet, spielt nirgends";
 
-const LIES_NOWHERE = "Liegt in keiner Szene, ist nirgends zu sehen";
+const LIES_NOWHERE = "Liegt in keiner Szene, spielt nirgends";
 
 const scene = (key: string, name: string, topfi = false): OverlayInfo => ({ key, record_id: key === "main" ? null : `rec-${key}`,
   revision: key === "main" ? null : 1, name, w: 1920, h: 1080, url: `https://x.test/o/${key}`, alerts: 0, widgets: 0, topfi,
@@ -125,7 +125,7 @@ describe("Galerie: Szenen je Alert", () => {
   });
 });
 
-describe("Alert-Editor: nirgends zu sehen", () => {
+describe("Alert-Editor: spielt nirgends", () => {
   const warning = () => document.querySelector("[data-editor-nowhere]");
   async function editor(places: EditorAlert["places"]): Promise<void> {
     alerts = [{ ...alertIn(3, "Raid", []), places }];

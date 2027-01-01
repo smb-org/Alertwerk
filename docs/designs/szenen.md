@@ -8,7 +8,7 @@ Herkunft der Aussagen: **(N)** vom Nutzer entschieden, **(F)** Festlegung dieses
 
 Gebaut wie unten beschrieben; wo dieser Text vom Code abweicht, gilt der Code. Bewusst oder beim Bauen anders:
 
-- **Alerts liegen in einer Szene wie Widgets**, mit „Hinzufügen“ und „Herausnehmen“ neben dem Auge. Ein neuer Alert und ein neues Widget liegen in keiner Szene.
+- **Alerts liegen in einer Szene wie Widgets**, mit „Hinzufügen“ und „Entfernen“ neben dem Auge. Ein neuer Alert und ein neues Widget liegen in keiner Szene.
 - **„Szenen“ beginnt immer auf der Liste**, auch mit nur einer Szene.
 - **„An Inhalt anpassen“ gibt es nur im Alert-Editor**, nicht unter „Szenen“: Es ändert Ebenen und Leinwand und damit den Alert in allen Szenen.
 - **Topfi erreicht in einer Hochkant-Szene den unteren Teil nicht**, weil seine Grenze im 1920×1080-Raster liegt. Bei den Zahlenfeldern steht, wie weit er reicht.
@@ -21,8 +21,8 @@ Gebaut wie unten beschrieben; wo dieser Text vom Code abweicht, gilt der Code. B
 
 Der Szenen-Editor schreibt nicht mehr je Geste. Er hält einen Entwurf der gezeigten Szene, „Speichern“ schickt ihn mit einer Anfrage (`PUT /overlays/:key/content`), der Server schreibt alles in einer Transaktion oder nichts und schickt jeder betroffenen Overlay-Seite den fertigen Stand. So sieht der Stream beim Umbauen nur das Ergebnis, mit einer Live-Rückfrage.
 
-- **Im Entwurf:** Auge, „Hinzufügen“ und „Herausnehmen“ (Alerts und Widgets), „Hierher legen“ (Topfi), Platz und Größe von Alerts, Widgets und Topfi, die Größe der Szene. **Sofort:** Anlegen, Umbenennen, neue Adresse, Löschen, der Hintergrund (ohne Rückfrage, Zuschauer sehen ihn nie). Pult und „Widgets“ schalten weiter sofort.
-- **Vergleich über Werte statt Revisionen, je Feld:** Ein Konflikt ist nur, was inzwischen weder den alten noch den neuen Wert hat. Wer nebenan einen Alert umfärbt, hält einen Umbau nicht auf. Nimmt ihn nebenan jemand heraus, während er hier geändert ist, kommt er nicht still zurück: Die Zeile nennt den Konflikt und bietet „Hinzufügen“ und „Verwerfen“.
+- **Im Entwurf:** Auge, „Hinzufügen“ und „Entfernen“ (Alerts und Widgets), die Szene von Topfi, Platz und Größe von Alerts, Widgets und Topfi, die Größe der Szene. **Sofort:** Anlegen, Umbenennen, neue Adresse, Löschen, der Hintergrund (ohne Rückfrage, Zuschauer sehen ihn nie). Pult und „Widgets“ schalten weiter sofort.
+- **Vergleich über Werte statt Revisionen, je Feld:** Ein Konflikt ist nur, was inzwischen weder den alten noch den neuen Wert hat. Wer nebenan einen Alert umfärbt, hält einen Umbau nicht auf. Haben beide denselben Platz oder dieselbe Größe geändert, speichert der Editor erst nach der Wahl „Meine Werte behalten“ oder „Stand von nebenan übernehmen“. Entfernt nebenan jemand etwas, das hier geändert ist, kommt es nicht still zurück: Die Zeile nennt den Konflikt und bietet „Wieder hinzufügen“ und „Änderung verwerfen“.
 - **Ein Eintrag im Verlauf** je Speichern für alles außer Ein- und Ausblenden.
 - **Grenzen:** Geht die Antwort verloren, war gespeichert, und schaltet das Pult bis zum Neuladen dasselbe Widget um, schaltet ein zweites „Speichern“ erneut. Spricht Topfi gerade, setzt seine eigene Seite den neuen Platz, das kann einen Augenblick nach den Widgets sein. Ein Alert, der schon spielt, bleibt bis zu seinem Ende am alten Platz. Ein Entwurf geht beim Neuladen der Seite verloren; der Browser warnt davor.
 - **Vertrag:** [alertwerk-spec.md](alertwerk-spec.md), `PUT /overlays/:key/content`.
@@ -109,7 +109,7 @@ Fällt 1 bis 4 anders aus als erwartet, wird der Abschnitt vor PR 3 neu entschie
 
 - Topfi liegt in **genau einer Szene (N)**, am Anfang in der ersten. Nur ihre Seite bekommt das iframe, die Adresse mit Schlüssel und Topfis Herkunft in der CSP; alle anderen bekommen davon nichts. Wer ihn überall braucht, legt eine Szene nur mit Topfi an und fügt diese eine Quelle in OBS in jede Szene ein. Die CSP jeder Overlay-Seite erlaubt für [fremde Seiten](html-widgets.md) `frame-src https:`.
 - Was heute der Besitzer für Topfi ist (`topfi_config`, `topfi_state`, Annahme von `topfi_msg`), ist künftig die Seite dieser Szene mit dem jüngsten `hello` **(F)**. Die Delegation selbst hängt nicht an einer Seite und bleibt unverändert. Der Ersatz-Alert ist ein gewöhnlicher Alert und spielt, wo er liegt.
-- **Verlegen (F)** geschieht im Szenen-Editor („Hierher legen“, mit „Speichern“); der Platz im 1920-×-1080-Raster wandert mit. Der Vertrag:
+- **Verlegen (F)** geschieht im Szenen-Editor (über „Hinzufügen“, gültig mit „Speichern“); der Platz im 1920-×-1080-Raster wandert mit. Der Vertrag:
   1. Solange ein Topfi-Auftrag läuft oder wartet, lehnt Verlegen mit `topfi_busy` ab: „Topfi spricht gerade. Versuch es gleich noch einmal.“ Eine Szene, in der Topfi liegt, lässt sich nicht löschen (`topfi_inside`), erst nach dem Verlegen.
   2. Mit dem Verlegen bekommt die alte Seite `topfi_config` ohne Adresse und entfernt das iframe; ab da gilt nur noch `topfi_msg` der neuen Szene. Die neue Seite bekommt die Adresse und lädt deshalb wie heute neu, denn ihre CSP kennt die Herkunft noch nicht.
   3. Bis das Widget dort wieder bei Topfi angemeldet ist, meldet Topfi selbst „nicht bereit“, und es spielt wie heute der Ersatz-Alert **(U: am Topfi-Dienst nicht geprüft)**. Alertwerk führt dafür keinen eigenen Zustand.
@@ -120,11 +120,11 @@ Fällt 1 bis 4 anders aus als erwartet, wird der Abschnitt vor PR 3 neu entschie
 - Ein Alert liegt in keiner, einer oder mehreren Szenen, ist dort je an oder aus und hat je Szene einen Platz `x`, `y`, `sw` in Prozent **dieser** Szene.
 - **Erste Szene: Der Platz bleibt `frame` im Alert, Zeichen für Zeichen wie heute**. Damit braucht es keine Umrechnung der Plätze bestehender Alerts. Ob er dort liegt, sagt wie in jeder anderen Szene seine Zeile. In alten Exporten und alten Ständen im Verlauf heißt eine fehlende Angabe zur ersten Szene: liegt dort und ist an.
 - **Weitere Szenen:** Mit „Hinzufügen“ bekommt er eine Zeile für diese Szene mit Platz und Zustand. Ohne Platzangabe wird der aus `frame` festgeschrieben: Spätere Änderungen an `frame` verschieben ihn dort nicht mehr.
-- **„Hinzufügen“ und „Herausnehmen“ gelten für Alerts wie für Widgets, in jeder Szene, auch der ersten (N).** Ein hinzugefügter Alert ist an. Ausgeschaltet behält er Platz und Größe und zählt für die Zustellung wie einer, der nicht in der Szene liegt; herausgenommen verliert er beides, nur `frame` bleibt. Wo dieser Entwurf bei der Wiedergabe sagt, ein Alert liege in einer Szene, ist gemeint: Er ist dort eingeschaltet.
+- **„Hinzufügen“ und „Entfernen“ gelten für Alerts wie für Widgets, in jeder Szene, auch der ersten (N).** Ein hinzugefügter Alert ist an. Ausgeschaltet behält er Platz und Größe und zählt für die Zustellung wie einer, der nicht in der Szene liegt; entfernt verliert er beides, nur `frame` bleibt. Wo dieser Entwurf bei der Wiedergabe sagt, ein Alert liege in einer Szene, ist gemeint: Er ist dort eingeschaltet.
 - `frame.w` und `frame.h` bleiben die Leinwand des Alerts in jeder Szene. Ein Alert ohne `frame` nimmt überall die Größe der ersten Szene.
 - **Neuer Alert, neues Widget:** in keiner Szene. Ein Duplikat übernimmt Zustand und Plätze des Originals; dafür nennt `POST /alerts` das Original in `copy_of`.
 - **Bedienung:** Es gibt keinen gemeinsamen „Alert-Bereich“ je Szene. Er wäre ein zweiter Begriff neben dem Platz, bräuchte eine Einpass-Regel für Alerts mit anderem Seitenverhältnis und nützt der bestehenden Szene nichts. Stattdessen: Eine neue Szene entsteht **leer oder als Kopie einer anderen** (dieselben Alerts, an oder aus wie dort, dieselben Widgets, dieselben Prozentwerte; Widgets sind in der Kopie zunächst ausgeblendet), und im Editor lassen sich mehrere Alerts zusammen markieren und verschieben. Zwei Alerts dürfen denselben Platz haben, es spielt nur einer zur Zeit.
-- **Nirgends zu sehen:** Die Galerie zeigt je Alert, wo er läuft, sonst die Warnung „Liegt in keiner Szene, ist nirgends zu sehen“ oder „In keiner Szene eingeschaltet, ist nirgends zu sehen“ mit einem Sprung zu „Szenen“. Dieselbe Warnung steht im Alert-Editor, im Regel-Editor an der Auswahl des Alerts und im Pult für die Alerts eingeschalteter Regeln. Speichern bleibt erlaubt.
+- **Nirgends zu sehen:** Die Galerie zeigt je Alert, wo er läuft, sonst die Warnung „Liegt in keiner Szene, spielt nirgends“ oder „In keiner Szene eingeschaltet, spielt nirgends“ mit einem Sprung zu „Szenen“. Dieselbe Warnung steht im Alert-Editor, im Regel-Editor an der Auswahl des Alerts und im Pult für die Alerts eingeschalteter Regeln. Speichern bleibt erlaubt.
 - **Alert-Editor und Vorschau** beziehen sich wie heute auf die Leinwand des Alerts, nicht auf eine Szene. Wo der Hintergrund der Szene durchscheint und wo die Zeile unter der Bühne eine Szenengröße nennt, gilt die erste Szene. „Rahmen entfernen“ heißt künftig „Größe der ersten Szene“.
 
 **Mehrere Alerts je Regel bleiben möglich.** Die Zustellung passt schon je Seite an (Platz, Token) und fragt je Szene, ob der Alert darin liegt. Später kann eine Regel eine Liste von Alerts tragen, und jede Seite bekommt den ersten daraus, der in ihrer Szene liegt; die Frist ist dann die längste. Dafür darf nichts annehmen, dass alle Ziele dieselbe Szene bekommen oder dass ein Ereignis nur einen Alert kennt. Mehr hält dieser Entwurf nicht frei.
@@ -135,7 +135,7 @@ Fällt 1 bis 4 anders aus als erwartet, wird der Abschnitt vor PR 3 neu entschie
 - **Ein Lauf je Widget bleibt (N).** `widget_live` behält seine eine Zeile je Widget mit `shown_at`, `hide_at` und Stand. Neu steht daneben nur, in welchen Szenen das Widget gerade zu sehen ist. Das erste Einblenden in irgendeiner Szene beginnt den Lauf wie heute. In einer weiteren Szene einzublenden setzt nichts zurück; sie zeigt denselben Stand. Ausblenden nimmt nur diese Szene heraus, mit der letzten endet der Lauf. Runde im Speicher, Zeitgeber und `shown_at` als Kennung bleiben damit, wie sie sind; ein Lauf je Szene bräuchte das alles mehrfach.
 - **Hot Words (N):** eine Zählung je Kanal, in jeder Szene derselbe Stand. Blendet es sich nach seiner Frist selbst aus, endet der Lauf in allen Szenen. Neu beginnt die Zählung erst, wenn das Widget in keiner Szene mehr zu sehen war, oder wie heute mit festen Antworten aus dem Chat. `!hotwords` und die festen Antworten blenden in allen Szenen ein und aus, in denen das Widget liegt.
 - **Text und Bild (F):** Wechsel und Zeitplan laufen gemeinsam ab dem ersten Einblenden. Eine später eingeschaltete Szene steigt mitten ein, alle Szenen zeigen zur selben Zeit dasselbe. Je Szene zu rechnen hieße eine eigene Startzeit je Szene in jeder Nachricht.
-- **Liegen und eingeblendet sind bei Widgets zweierlei:** „Hinzufügen“ und „Herausnehmen“ sind Konfiguration (Platz, im Verlauf), das Auge ist Betrieb (nicht im Verlauf). Der Unterschied trägt, weil `!hotwords` nur dort einblendet, wo das Widget liegt. Herausnehmen und das Löschen einer Szene blenden dort aus; war es die letzte, endet der Lauf.
+- **Liegen und eingeblendet sind bei Widgets zweierlei:** „Hinzufügen“ und „Entfernen“ sind Konfiguration (Platz, im Verlauf), das Auge ist Betrieb (nicht im Verlauf). Der Unterschied trägt, weil `!hotwords` nur dort einblendet, wo das Widget liegt. Entfernen und das Löschen einer Szene blenden dort aus; war es die letzte, endet der Lauf.
 - **Sperren am Auge:** Darf ein Widget nicht eingeblendet werden (kein Chat-Platz, noch kein Eintrag, Kanal gesperrt), ist das Auge gesperrt, und der Grund steht in der Zeile, mit den Texten aus `widget-texts.ts`.
 - **Nachrichten:** `widgets` geht je Seite mit der Größe ihrer Szene und nur mit den dort eingeblendeten Widgets hinaus, `widget_data` nur an diese Seiten. Beide behalten ihre Form.
 - **Pult und „Widgets“ (N)** nennen, wo ein Widget eingeblendet ist („in Gaming, IRL“, „in 1 von 2 Szenen“). Der Schalter dort gilt für alle Szenen, in denen es liegt; mit nur einer Szene ist die Bedienung wie heute.
@@ -200,9 +200,10 @@ Unter `/api/c/:id`; Ändern verlangt Revision und `record_id` wie bei Widgets.
 
 - **Leiste:** neuer Ort „Szenen“ zwischen „Regeln“ und „Alerts“ **(N)**, „Alerts › Szene“ entfällt, `#alerts/szene` führt zu `#szenen`. Mit acht Orten gelten bis 619 px Fensterhöhe eine Eintragshöhe von 44 px, 2 px Abstand und „Suchen“ 36 px als Symbol: 56 + 8 × 44 + 7 × 2 + 36 + 12 = 470 px. Darüber bleibt es bei 58 px (618 px mit „Suchen“).
 - **„Widgets“** bleibt die Liste aller Widgets **(N)** und nennt je Widget seine Szenen. „Hinzufügen zu“ nennt die übrigen Szenen und legt das Widget im Entwurf hinein. **Kanal › Verbindung** verweist für Overlay-Links auf „Szenen“ und behält den Goal-Link.
-- **Aus der Szene zum Widget:** Der Stift in seiner Zeile oder ein Doppelklick auf der Bühne öffnet es unter „Widgets“; „Zurück“ führt wieder in die Szene. Ungespeichertes wird wie bei jedem Wechsel erst erfragt.
-- **Das Auge (N)** ist in jeder Zeile des Szenen-Editors der Schalter für diese Szene: bei Widgets eingeblendet oder nicht, bei Alerts läuft hier oder nicht **(N)**; er gilt mit „Speichern“. Einen zweiten Schalter gibt es in der Szene nicht. Ausgeschaltetes steht grau in der Liste und erscheint blass auf der Bühne, sobald es markiert ist; so lässt es sich platzieren, bevor es auf Sendung geht **(N)**.
-- **Die Werkzeuge der Vorschau** heißen „Im Editor nur diesen zeigen“ und „Im Editor alle zeigen“ **(N)**. Sie ändern nichts am Stream; „Alle einblenden“ gibt es nicht mehr, damit niemand versehentlich alles auf Sendung schaltet.
+- **Aus der Szene zum Inhalt:** Die rechte Spalte führt zu „Widgets“, in den Alert-Editor und zu Topfis Einstellung, ein Doppelklick auf der Bühne öffnet Alert oder Widget. „Zurück“ führt wieder in die Szene. Mit Ungespeichertem fragt der Wechsel: Abbrechen, Verwerfen, Speichern.
+- **Das Auge (N)** ist in jeder Zeile des Szenen-Editors der Schalter für diese Szene: bei Widgets eingeblendet oder nicht, bei Alerts läuft hier oder nicht **(N)**; er gilt mit „Speichern“. Einen zweiten Schalter für alle Szenen gibt es in der Szene nicht. Ausgeschaltetes bleibt in der Liste, mit „aus“, und fehlt auf der Bühne; sein Umriss erscheint dort, solange Zeiger oder Fokus auf seiner Zeile oder einem seiner Platzfelder ist, und lässt sich ziehen.
+- **Die Liste** zeigt nur, was in der Szene liegt. Anderes holt „Hinzufügen“ aus einem Fenster. „Testen“ spielt einen Alert im Szenenbild, auf Wunsch zusätzlich in OBS.
+- **„Nur Gewähltes“** unter der Bühne ändert nichts am Stream; „Alle einblenden“ gibt es nicht, damit niemand versehentlich alles auf Sendung schaltet.
 - **Kopfzeile:** „Overlay getrennt“ erscheint nur noch, wenn keine Szene verbunden ist, und heißt dann „Keine Szene verbunden“. Welche einzelne Szene fehlt, zeigt die Liste; eine Szene, die nie in OBS liegt, soll nicht dauernd warnen.
 - **Pult:** Die Bühne zeigt eine wählbare Szene, voreingestellt die erste.
 
@@ -216,20 +217,20 @@ In OBS: je Szene eine Browserquelle in ihrer Größe, „Audio über OBS steuern
 ```
 
 ```
-‹ Szenen   IRL  [umbenennen]   Größe 1080 × 1920 ▾   [URL kopieren] [Neue Adresse] [Szene löschen]
-──────────────────────────────────────────────────────────────────────────
-┌──────────────────┐  In dieser Szene
-│                  │  Widgets   ◉ Sponsoren    eingeblendet   X 3  Y 80  Breite 40   Herausnehmen
-│   [Sponsoren]    │            ○ Hot Words    kein Chat-Platz (Auge gesperrt)
-│                  │  Alerts    ◉ Raid         läuft hier     X 10 Y 5   Breite 30
-│                  │            ○ Sub, Resub … (11) aus       [Suchen …]
-│                  │  Nicht in dieser Szene
-│                  │  Widgets   Zitat                         Hinzufügen
-└──────────────────┘  Topfi     liegt in „Gaming“        Hierher legen
-◉ an in dieser Szene   ○ aus
+‹ Szenen   IRL                                   [Gespeicherten Stand zeigen] [Testen]
+──────────────────────────────────────────────────────────────────────────────────────
+ In dieser Szene [Hinzufügen] │ 1080 × 1920 · verbunden     │ IRL            [Umbenennen]
+ [Suchen]                     │ ┌──────────────┐            │ Format und Größe
+ Widgets                      │ │              │            │ 1080 × 1920  [Größe kopieren]
+  ◉ Sponsoren   an        ✕   │ │  [Sponsoren] │            │ Adresse
+  ○ Hot Words   kein Chat-P.  │ │              │            │ [URL kopieren] [Neue Adresse]
+ Alerts                       │ └──────────────┘            │
+  ◉ Raid        spielt hier ✕ │ Hintergrund · Nur Gewähltes │ [Szene löschen]
+──────────────────────────────────────────────────────────────────────────────────────
+◉ an in dieser Szene   ○ aus   ✕ entfernen   rechts: ohne Auswahl die Szene
 ```
 
-„Neue Adresse“ sehen nur Besitzer und Admins, „Szene löschen“ auch Manager. In der Liste hat jede weitere Szene „Löschen“ mit derselben Rückfrage und Sperre; die erste Szene sagt im Editor, dass sie sich nicht löschen lässt. Der Editor ist die heutige Ansicht „Szene“ (`SceneView.tsx`) mit einer Szene als Eingabe. In der Liste der Szenen zählt „Alerts“ die dort eingeschalteten.
+„Neue Adresse“ sehen nur Besitzer und Admins, „Szene löschen“ auch Manager. In der Liste hat jede weitere Szene „Löschen“ mit derselben Rückfrage und Sperre; die erste Szene sagt im Editor, dass sie sich nicht löschen lässt. In der Liste der Szenen zählt „Alerts“ die dort eingeschalteten.
 
 ## Weitere Grenzfälle
 
@@ -259,8 +260,8 @@ In OBS: je Szene eine Browserquelle in ihrer Größe, „Audio über OBS steuern
 7. Tokens gelten nur für ihre Rolle und Szene; nach neuer Adresse, Löschen und Zurückholen ist das alte tot. Keine Nachricht an eine Szene enthält das Token einer anderen.
 8. Rückfall als ein Ablauf: auf Schema 19 gehen, Alert in der ersten Szene ausschalten, zurück auf PR 1; dort einen Alert mit Regel anlegen und einen verschieben, Löschen und Einspielen einer Sicherung werden abgelehnt; wieder hoch. Alle Alerts des Rückfalls spielen am `/o`-Link an ihrem Platz, keiner endet mit `no_scene`.
 9. Import: Sicherung mit umbenannter erster Szene, alter Export ohne Szenen, zu viele Szenen, Manager nimmt den Import zurück. Danach spielt der unveränderte `/o`-Link seine Alerts.
-10. Widgets: in A einblenden, dann in B (Stand bleibt, `shown_at` gleich), in A ausblenden (B läuft weiter), in B ausblenden (Lauf endet, nächstes Einblenden zählt neu). Frist, `!hotwords`, Herausnehmen und Szene löschen. Jede Seite bekommt nur, was in ihrer Szene eingeblendet ist. Rückfall mit einem Lauf ohne Szenenzeile.
-11. E2E: Szene als Kopie anlegen, Alert mit dem Auge ausschalten, zwei Seiten nebeneinander, Test abspielen; Widget mit dem Auge einblenden, gesperrtes Auge mit Grund; „Im Editor alle zeigen“ ändert nichts an den Seiten. Leiste bei 1280 × 470 und 1519 × 739 ohne Überlauf.
+10. Widgets: in A einblenden, dann in B (Stand bleibt, `shown_at` gleich), in A ausblenden (B läuft weiter), in B ausblenden (Lauf endet, nächstes Einblenden zählt neu). Frist, `!hotwords`, Entfernen und Szene löschen. Jede Seite bekommt nur, was in ihrer Szene eingeblendet ist. Rückfall mit einem Lauf ohne Szenenzeile.
+11. E2E: Szene als Kopie anlegen, Alert mit dem Auge ausschalten, zwei Seiten nebeneinander, Test abspielen; Widget mit dem Auge einblenden, gesperrtes Auge mit Grund; „Nur Gewähltes“ ändert nichts an den Seiten. Leiste bei 1280 × 470 und 1519 × 739 ohne Überlauf.
 12. Von Hand in OBS **(U)**: der Versuch oben vor PR 3; danach drei Szenen mit demselben Video-Alert, CPU-Last von OBS gegen eine Szene, Wechsel mitten im Alert.
 
 ## Aufteilung in PRs

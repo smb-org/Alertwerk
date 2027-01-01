@@ -11,7 +11,7 @@ import { showBlockedText } from "../widgets/widget-texts";
 import { clampSceneTopfi, type TopfiFrame } from "./scene-geometry";
 import { alertInScene, MAIN_SCENE, sceneOfTopfi, widgetInScene } from "./scene-places";
 
-export interface Change<T> { from: T; to: T }
+interface Change<T> { from: T; to: T }
 /** Jedes Feld für sich; `from` ist der gespeicherte Wert beim ersten Anfassen. */
 export type PlaceDraft = { [Field in keyof WidgetPlace]?: Change<number> };
 /**
@@ -28,7 +28,7 @@ interface ElementDraft extends PlaceDraft {
   /** Ruht: Das Element ist entfernt. Zählt nicht als Änderung und kommt mit „Hinzufügen“ zurück. */
   isResting?: true;
 }
-export interface AlertDraft extends ElementDraft { on?: boolean }
+interface AlertDraft extends ElementDraft { on?: boolean }
 /** Hinzugefügt und ohne `shown`: Der Server blendet es ein, wenn es geht. */
 export interface WidgetDraft extends ElementDraft { shown?: boolean }
 type AnyDraft = AlertDraft & WidgetDraft;

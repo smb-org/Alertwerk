@@ -198,7 +198,7 @@ function RowState({ row }: { row: SceneRow }) {
   }
   // Neben einer Marke ist für mehr kein Platz. Nur der Grund bleibt im Dokument, weil das Auge auf ihn zeigt.
   const isMarked = marks.length > 0 && status === "here";
-  return <span className="scene-list-sub" title={title}>
+  return <span className={`scene-list-sub${isMarked ? " is-marked" : ""}`} title={title}>
     {marks.length > 0 && <><span className="draft-mark">{marks[0]}</span>{marks.length > 1 && <span className="scene-more">+{marks.length - 1}</span>}</>}
     {!isMarked && [state, nowhere].filter(Boolean).map((text, index) => <span key={text}>{(index > 0 || marks.length > 0) && " · "}{text}</span>)}
     {reason && <>{!isMarked && " · "}<span id={reasonId(target)} className={isMarked ? "sr-only" : undefined}>{reason}</span></>}

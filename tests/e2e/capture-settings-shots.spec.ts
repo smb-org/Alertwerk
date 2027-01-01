@@ -1,5 +1,5 @@
 import type { ViewId } from "../../src/dashboard/shell/views";
-import { openLine, openView } from "./navigation";
+import { openLine, openScene, openView } from "./navigation";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
@@ -1019,7 +1019,7 @@ test("captures mobile settings and editor layouts", async ({ page }) => {
   await phonePage.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
   await phonePage.mouse.move(0, 0);
   await captureAndCompare(phonePage, output, "settings-alerts-overview-360x740.png");
-  await openView(phonePage, "scene");
+  await openScene(phonePage);
   await expect(phonePage.locator("[data-scene-stage]")).toBeVisible();
   await expect(phonePage.locator("[data-scene-alert]").first()).toBeVisible();
   await expect(phonePage.locator("[data-scene-topfi]")).toBeVisible();

@@ -42,7 +42,7 @@ interface AlertEditorProps {
   savedSceneSize: CanvasSize;
   /** Meldung nach „An Inhalt anpassen“; nur, wenn der Alert auch in weiteren Szenen an ist. */
   cropNotice?: string;
-  /** Warum der gespeicherte Alert nirgends zu sehen ist. */
+  /** Warum der gespeicherte Alert nirgends spielt. */
   nowhere?: string | null;
   onShowInScene?: () => void;
   backgroundPending: boolean;

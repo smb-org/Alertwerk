@@ -57,7 +57,7 @@ export function sceneNamesText(keys: readonly string[], scenes: ReadonlyArray<Pi
 /** Warnung, wo ein Alert steht, der nirgends spielt; `null`, wenn er irgendwo an ist. */
 export function alertNowhereText(alert: PlacedAlert): string | null {
   if (scenesOfAlert(alert).length > 0) return null;
-  return `${alert.places?.length ? "In keiner Szene eingeschaltet" : "Liegt in keiner Szene"}, ist nirgends zu sehen`;
+  return `${alert.places?.length ? "In keiner Szene eingeschaltet" : "Liegt in keiner Szene"}, spielt nirgends`;
 }
 
 /** Meldung nach „An Inhalt anpassen“ im Alert-Editor, wenn der Alert auch in weiteren Szenen an ist. */

@@ -11,7 +11,7 @@ const NARROW_EDGE = 8;
 /** Abstand zum Knopf. */
 const GAP = 8;
 
-export interface AddWindowPlace { left: number; top: number; width: number; height: number }
+interface AddWindowPlace { left: number; top: number; width: number; height: number }
 
 export function placeAddWindow({ viewport, button, column }: {
   /** `height` und `offsetTop` aus `visualViewport`: Über einer Bildschirmtastatur ist weniger zu sehen. */

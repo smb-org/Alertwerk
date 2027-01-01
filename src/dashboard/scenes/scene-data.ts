@@ -20,11 +20,11 @@ const ANSWER_MS = 30_000;
 const URL_UNCHECKED = "Adresse konnte nicht geprüft werden. Versuch es noch einmal.";
 
 /** Womit ein Schreibweg prüft, dass er den Stand trifft, von dem er ausging. Die erste Szene hat beides nicht. */
-export type SceneIdentity = Pick<OverlayInfo, "key" | "record_id" | "revision">;
-export interface SceneCreate { name: string; w: number; h: number; copy_of?: string }
-export interface SceneRename { scene: SceneIdentity; name: string }
+type SceneIdentity = Pick<OverlayInfo, "key" | "record_id" | "revision">;
+interface SceneCreate { name: string; w: number; h: number; copy_of?: string }
+interface SceneRename { scene: SceneIdentity; name: string }
 /** `onDeleted` läuft, sobald der Server gelöscht hat und bevor die Szene aus der Liste fällt. */
-export interface SceneDelete { scene: SceneIdentity; onDeleted?: () => void }
+interface SceneDelete { scene: SceneIdentity; onDeleted?: () => void }
 
 export const channelApi = (channelId: string): string => `/api/c/${encodeURIComponent(channelId)}`;
 

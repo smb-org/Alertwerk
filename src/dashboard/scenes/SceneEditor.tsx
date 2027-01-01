@@ -359,7 +359,7 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   return <div ref={overviewRef} className="scene-overview" data-scene-overview data-columns={columns.count} data-peek={edits.isPeeking ? "" : undefined}>
     <SceneHead name={name} active={active} headingRef={headingRef} isPeeking={edits.isPeeking} isDirty={edits.isDirty}
-      onShowSaved={edits.showSaved} onOpenList={onOpenList}>
+      isBusy={edits.isBusy} onShowSaved={edits.showSaved} onOpenList={onOpenList}>
       {active && <SceneTestButton ref={testButton} controls={testId} isOpen={test.isOpen} onClick={test.isOpen ? test.close : test.open} />}
     </SceneHead>
     <SceneWorkspace sceneKey={sceneKey} sceneName={name} inScene={inScene} columns={columns} alerts={alerts} widgets={widgets} hasTopfi={hasTopfi} media={media}

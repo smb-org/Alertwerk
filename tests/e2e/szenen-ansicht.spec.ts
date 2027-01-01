@@ -366,7 +366,7 @@ test("an alert that is on in no scene is warned about in the gallery and the rul
   await page.reload();
 
   const places = page.locator(`[data-alert-id="${String(id)}"] [data-alert-scenes]`);
-  const warning = "In keiner Szene eingeschaltet, ist nirgends zu sehen";
+  const warning = "In keiner Szene eingeschaltet, spielt nirgends";
   await openView(page, "alerts");
   await expect(places).toHaveText(`in ${first.name}`);
   await openScene(page);
@@ -403,7 +403,7 @@ test("a new alert lies nowhere: every place says so, „Hinzufügen“ and „Sp
   await onlyFirstScene(page);
   const { overlay } = await openOverlay(context, await mainUrl(page));
   const name = `${MARK} Neuling`;
-  const nowhere = "Liegt in keiner Szene, ist nirgends zu sehen";
+  const nowhere = "Liegt in keiner Szene, spielt nirgends";
 
   await openView(page, "alerts");
   await page.locator("[data-alert-create]").click();

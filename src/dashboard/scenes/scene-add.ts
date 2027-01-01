@@ -9,7 +9,7 @@ import type { SceneIconKind } from "./scene-rows";
 import { lockedText, notReadyText, peekingText, topfiAwayText, whereText, widgetFullText } from "./scene-texts";
 
 export type AddFilter = "all" | "widgets" | "alerts";
-export type AddGroup = "topfi" | "widgets" | "alerts";
+type AddGroup = "topfi" | "widgets" | "alerts";
 
 export interface AddEntry {
   target: SceneTarget;

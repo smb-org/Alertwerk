@@ -5,7 +5,7 @@ import { alertFrameIn } from "./scene-geometry";
 import { alertInScene, scenesOfAlert } from "./scene-places";
 import type { SceneSelection } from "./scene-selection";
 
-export interface TestEntry { alert: EditorAlert; isOn: boolean }
+interface TestEntry { alert: EditorAlert; isOn: boolean }
 
 /** Was mit dem Entwurf in der Szene liegt, auch Ausgeschaltetes. */
 export const testEntries = (alerts: readonly EditorAlert[], sceneKey: string): TestEntry[] => alerts.flatMap((alert) => {

@@ -280,3 +280,20 @@ test("at 390 px the chosen row leads to its settings and back", async ({ page })
   await page.getByRole("button", { name: "Umbenennen" }).click();
   expect(await small(), "Einstellungen der Szene").toEqual([]);
 });
+
+for (const width of [1100, 1280, 1519]) {
+  test(`at ${String(width)} px a mark ends within its row`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 739 });
+    await openFilled(page);
+    const row = page.locator('.scene-list-row[data-target-id="9002"]');
+    await row.getByRole("button", { name: "Alert Nummer 2 in Gaming einschalten", exact: true }).click();
+    const mark = row.locator(".draft-mark");
+    await expect(mark).toHaveText("wird eingeschaltet");
+    const [inner, outer] = [(await mark.boundingBox())!, (await row.locator(".scene-list-sub").boundingBox())!];
+    expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width + 0.5);
+    // Gekürzt oder nicht: Der ganze Wortlaut steht im Titel und im Namen der Zeile.
+    await expect(row.locator(".scene-list-sub")).toHaveAttribute("title", /wird eingeschaltet/u);
+    await expect(row).toHaveAccessibleName(/wird eingeschaltet/u);
+    await shot(page, `${String(width)}x739-marke`);
+  });
+}

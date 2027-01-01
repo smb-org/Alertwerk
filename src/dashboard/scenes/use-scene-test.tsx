@@ -25,7 +25,7 @@ export interface SceneTestSource {
 }
 
 /** Ein Abspielen im Szenenbild. Jedes hat eine eigene Nummer. */
-export interface SceneRun {
+interface SceneRun {
   id: number;
   alert: EditorAlert;
   inObs: boolean;

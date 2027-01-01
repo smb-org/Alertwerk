@@ -15,7 +15,7 @@ import { SceneIcon } from "./SceneIcon";
 import { SettingsHead } from "./SettingsHead";
 import type { SceneEdits } from "./use-scene-draft";
 
-export interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hold" | "place" | "saved"> {
+interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hold" | "place" | "saved"> {
   sceneKey: string;
   scenes: readonly OverlayInfo[] | undefined;
   sceneSize: CanvasSize;

@@ -118,14 +118,14 @@ export function TestDesk({ channelId, active, onShowInScene, onOpenAlerts }: {
       <RunActionsCheck compact topfi={playsTopfi} data-desk-actions checked={runActions} onChange={setRunActions} />
       {playsTopfi && <small className="lv-send-note" data-desk-topfi>{TOPFI_FALLBACK_NOTE}</small>}
     </div>
-    {unseen.length > 0 && <ul className="lv-unseen" aria-label="Alerts, die nirgends zu sehen sind" data-desk-unseen>
+    {unseen.length > 0 && <ul className="lv-unseen" aria-label="Alerts, die nirgends spielen" data-desk-unseen>
       {unseen.slice(0, UNSEEN_SHOWN).map(({ alert, reason }) => <li key={alert.id}>
         <Icon name="warning" size={16} />
         <span>„{alert.name}“: {reason}. <button type="button" className="lv-link" aria-label={`Zu den Szenen: ${alert.name}`}
           onClick={() => onShowInScene(alert.id, sceneToShow(alert))}>Zu den Szenen</button></span>
       </li>)}
       {unseen.length > UNSEEN_SHOWN && <li>
-        <span>{unseen.length - UNSEEN_SHOWN === 1 ? "Ein weiterer Alert ist" : `${String(unseen.length - UNSEEN_SHOWN)} weitere Alerts sind`} nirgends zu sehen. <button
+        <span>{unseen.length - UNSEEN_SHOWN === 1 ? "Ein weiterer Alert spielt" : `${String(unseen.length - UNSEEN_SHOWN)} weitere Alerts spielen`} nirgends. <button
           type="button" className="lv-link" onClick={onOpenAlerts}>Zu den Alerts</button></span>
       </li>}
     </ul>}

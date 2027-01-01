@@ -16,8 +16,8 @@ const CURRENT_ROW = "[data-scene-list] .scene-list-row[aria-current]";
 const SETTINGS_HEADING = `${SETTINGS} [data-settings-heading]`;
 
 /** Nach einem Umbau der Liste: die gewählte Zeile, sonst die Suche, bei eingeklappter Liste die Einstellungen. */
-export const focusSelection = (): boolean =>
-  focusFirst([CURRENT_ROW, "[data-scene-list] input[type=search]", SETTINGS_HEADING, "[data-scene-toggle=list]"]);
+export const focusSelection = (options?: FocusOptions): boolean =>
+  focusFirst([CURRENT_ROW, "[data-scene-list] input[type=search]", SETTINGS_HEADING, "[data-scene-toggle=list]"], options);
 
 export const focusSettings = (): boolean => focusFirst([SETTINGS_HEADING, "[data-scene-toggle=settings]"]);
 

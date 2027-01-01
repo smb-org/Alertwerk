@@ -1,10 +1,11 @@
 /** Kopf des Szenen-Editors: Weg zurück, Name und was für den ganzen Editor gilt. */
-import type { ReactNode, RefObject } from "react";
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { Icon } from "../shell/icons";
 import { followView } from "../shell/Rail";
 import { hashOf } from "../shell/views";
+import { focusSelection } from "./scene-focus";
 
-export function SceneHead({ name, active, headingRef, isPeeking, isDirty, onShowSaved, onOpenList, children }: {
+export function SceneHead({ name, active, headingRef, isPeeking, isDirty, isBusy, onShowSaved, onOpenList, children }: {
   name: string;
   active: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
@@ -12,11 +13,22 @@ export function SceneHead({ name, active, headingRef, isPeeking, isDirty, onShow
   isPeeking: boolean;
   /** Nur mit Ungespeichertem gibt es einen anderen Stand zu zeigen. */
   isDirty: boolean;
+  /** Gerade wird gespeichert oder neu geladen. */
+  isBusy: boolean;
   onShowSaved: (isShown: boolean) => void;
   onOpenList: () => void;
   /** Rechts außen: „Testen“. */
   children?: ReactNode;
 }) {
+  // „Speichern“ und „Verwerfen“ im Seitenkopf werden beim Speichern gesperrt und verschwinden mit dem letzten Ungespeicherten.
+  // Hat einer davon den Fokus, geht er vorher in die Szene zurück.
+  const wasDirty = useRef(isDirty);
+  useLayoutEffect(() => {
+    const isLeaving = isBusy || (wasDirty.current && !isDirty);
+    wasDirty.current = isDirty;
+    if (isLeaving && document.activeElement?.closest(".savebar")) focusSelection({ preventScroll: true });
+  }, [isBusy, isDirty]);
+
   return <div className="scene-head" data-scene-head>
     <a className="scene-back" href={hashOf("scene")} onClick={(event) => followView(event, onOpenList)}>Szenen</a>
     <Icon name="scenes" />

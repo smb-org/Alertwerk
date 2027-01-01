@@ -15,7 +15,8 @@ const thirtyOne = Array.from({ length: 31 }, (_, index) => index === 3 ? "Ein Al
 const events = ["channel.raid", "channel.follow", "alertwerk.sub", "channel.channel_points_custom_reward_redemption.add", "channel.cheer"];
 
 /** Der letzte Alert ist aus. Liefert, was an `/test` ging. */
-async function openFilled(page: Page, names: readonly string[] = five): Promise<unknown[]> {
+async function openFilled(page: Page, names: readonly string[] = five,
+  { soundId = null as number | null, durationMs = 4_000 } = {}): Promise<unknown[]> {
   const sent: unknown[] = [];
   const response = await page.context().request.post("/__test/session", { headers: { origin } });
   expect(response.ok()).toBeTruthy();
@@ -29,8 +30,8 @@ async function openFilled(page: Page, names: readonly string[] = five): Promise<
   });
   await answer("**/api/c/4567/alerts", (data: { alerts: Array<{ doc: { tts: object } }> }) => ({ ...data, alerts: names.map((name, index) => {
     const base = data.alerts[0]!;
-    return { ...base, id: 9001 + index, record_id: `test-alert-${String(index)}`, name, doc: { ...base.doc, sound_media_id: null,
-      tts: { ...base.doc.tts, enabled: false }, duration: { mode: "fixed", min_ms: 4_000, max_ms: 4_000 },
+    return { ...base, id: 9001 + index, record_id: `test-alert-${String(index)}`, name, doc: { ...base.doc, sound_media_id: soundId,
+      tts: { ...base.doc.tts, enabled: false }, duration: { mode: "fixed", min_ms: durationMs, max_ms: durationMs },
       frame: { w: 800, h: index === 0 ? 150 : 300, x: [22, 0, 3, 3, 0][index % 5], y: [12, 0, 14, 52, 40][index % 5], sw: [50, 100, 16, 16, 100][index % 5] } },
       places: [{ overlay: "main", on: index !== names.length - 1, place: null }] };
   }) }));
@@ -192,4 +193,160 @@ for (const isDirty of [false, true]) test(`the test window fits between the stag
   await page.waitForTimeout(600);
   await shot(page, `${name}-spielt`);
   expect((await overflow(page))[0]).toBe(0);
+});
+
+/* „Testen“ trifft den Dialog beim Verlassen. */
+
+/** Eine Sekunde Rechteck bei 440 Hz, leise genug für jeden Rechner, auf dem es läuft. */
+function wav(seconds: number): Buffer {
+  const rate = 8_000;
+  const data = Buffer.alloc(rate * seconds, 128);
+  for (let index = 0; index < data.length; index += 1) data[index] = index % 18 < 9 ? 131 : 125;
+  const head = Buffer.alloc(44);
+  head.write("RIFF", 0); head.writeUInt32LE(36 + data.length, 4); head.write("WAVEfmt ", 8); head.writeUInt32LE(16, 16);
+  head.writeUInt16LE(1, 20); head.writeUInt16LE(1, 22); head.writeUInt32LE(rate, 24); head.writeUInt32LE(rate, 28);
+  head.writeUInt16LE(1, 32); head.writeUInt16LE(8, 34); head.write("data", 36); head.writeUInt32LE(data.length, 40);
+  return Buffer.concat([head, data]);
+}
+
+interface Leaving {
+  sent: unknown[];
+  /** Was an `…/content` ging. */
+  saved: unknown[];
+  /** Beantwortet das wartende Speichern. */
+  answerSave: () => void;
+}
+
+/** Die Szene mit Ton, mit Ungespeichertem und einem Alert, der spielt. */
+async function openPlaying(page: Page, { isLive = false } = {}): Promise<Leaving> {
+  await page.addInitScript(() => {
+    const media = new Set<HTMLMediaElement>();
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) { media.add(this); return play.call(this); };
+    Object.assign(window, { playedMedia: media });
+  });
+  await page.setViewportSize({ width: 1519, height: 739 });
+  const saved: unknown[] = [];
+  let answerSave = (): void => undefined;
+  await page.route("**/test-ton.wav", (route) => route.fulfill({ contentType: "audio/wav", body: wav(20) }));
+  await page.route("**/api/c/4567/media", async (route) => {
+    const real = await route.fetch();
+    const data = await real.json() as { media: object[] };
+    await route.fulfill({ response: real, json: { ...data, media: [...data.media, { id: 99, kind: "audio", name: "Ton", mime: "audio/wav",
+      bytes: 160_044, duration_ms: 20_000, url: "/test-ton.wav" }] } });
+  });
+  if (isLive) await page.route("**/api/c/4567/status", (route) => route.fulfill({ json: {
+    queue_size: 0, overlay_socket: { connected: true, count: 1, ready: true }, live_since: Date.now() - 60_000 } }));
+  await page.route("**/api/c/4567/overlays/main/content", async (route) => {
+    saved.push(route.request().postDataJSON());
+    await new Promise<void>((resolve) => { answerSave = resolve; });
+    await route.fulfill({ status: 204 });
+  });
+  const sent = await openFilled(page, five, { soundId: 99, durationMs: 20_000 });
+  await row(page, 9005).locator("button[aria-pressed]").click();
+  await expect(page.locator("[data-page-save]")).toBeVisible();
+  await row(page, 9001).locator(".scene-list-title").click();
+  await open(page);
+  await dialog(page).getByRole("button", { name: "Abspielen" }).click();
+  await expect.poll(() => sounding(page)).toBe(1);
+  return { sent, saved, answerSave: () => answerSave() };
+}
+
+const sounding = (page: Page) => page.evaluate(() =>
+  [...(window as unknown as { playedMedia: Set<HTMLMediaElement> }).playedMedia].filter((item) => !item.paused).length);
+
+const leaveDialog = (page: Page) => page.locator("dialog[data-leave-ask]");
+const liveDialog = (page: Page) => page.locator("dialog[data-live-ask]");
+const backLink = (page: Page) => page.locator('[data-panel="scene"] .scene-back');
+
+/** Nichts läuft mehr nach, und beim nächsten Öffnen ist der Haken aus. */
+async function expectGone(page: Page): Promise<void> {
+  await expect(page.locator("[data-scene-player]")).toHaveCount(0);
+  await expect(dialog(page)).toHaveCount(0);
+  await expect.poll(() => sounding(page)).toBe(0);
+  await openScene(page);
+  await open(page);
+  await expect(dialog(page).getByLabel("Auch in OBS abspielen")).not.toBeChecked();
+  await expect(dialog(page).getByRole("button", { name: "Abspielen" })).toBeVisible();
+  expect(await sounding(page)).toBe(0);
+}
+
+test("leaving while an alert plays: cancel keeps playing and gives the focus back, discard leaves nothing behind", async ({ page }) => {
+  await openPlaying(page);
+  await dialog(page).getByLabel("Auch in OBS abspielen").check();
+  const address = page.url();
+
+  await backLink(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(leaveDialog(page).getByRole("button", { name: "Abbrechen" })).toBeFocused();
+  // Noch ist nichts verlassen: Das Bild spielt weiter.
+  await expect(page.locator("[data-scene-player]")).toBeVisible();
+  expect(await sounding(page)).toBe(1);
+  await page.keyboard.press("Escape");
+  await expect(leaveDialog(page)).toBeHidden();
+  await expect(backLink(page)).toBeFocused();
+  await expect(page.locator("[data-scene-player]")).toBeVisible();
+  await expect(dialog(page).getByLabel("Auch in OBS abspielen")).toBeChecked();
+
+  await page.keyboard.press("Enter");
+  await leaveDialog(page).getByRole("button", { name: "Abbrechen" }).click();
+  await expect(backLink(page)).toBeFocused();
+  expect(page.url()).toBe(address);
+
+  await page.keyboard.press("Enter");
+  await leaveDialog(page).getByRole("button", { name: "Verwerfen" }).click();
+  await expect(page.locator('[data-scene-row="main"]')).toBeVisible();
+  await expectGone(page);
+});
+
+test("„Speichern“ in the dialog leaves only once the scene is saved", async ({ page }) => {
+  const { saved, answerSave } = await openPlaying(page);
+  const address = page.url();
+  await backLink(page).click();
+  await leaveDialog(page).getByRole("button", { name: "Speichern" }).click();
+  await expect.poll(() => saved.length).toBe(1);
+  // Die Antwort steht noch aus.
+  await page.waitForTimeout(300);
+  expect(page.url()).toBe(address);
+  await expect(page.locator("[data-scene-overview]")).toBeVisible();
+  answerSave();
+  await expect(page.locator('[data-scene-row="main"]')).toBeVisible();
+  await expectGone(page);
+});
+
+test("browser back with the live question open stays, asks no second time and keeps the draft", async ({ page }) => {
+  const { saved, sent, answerSave } = await openPlaying(page, { isLive: true });
+  const address = page.url();
+
+  await page.goBack();
+  await expect(leaveDialog(page)).toBeVisible();
+  await expect.poll(() => page.url()).toBe(address);
+  await leaveDialog(page).getByRole("button", { name: "Speichern" }).click();
+  await expect(liveDialog(page).getByRole("button", { name: "Trotzdem speichern" })).toBeVisible();
+  await page.evaluate(() => { history.back(); });
+  await expect(liveDialog(page)).toBeHidden();
+  await page.waitForTimeout(300);
+  await expect(leaveDialog(page)).toBeHidden();
+  expect(page.url()).toBe(address);
+  await expect(page.locator("[data-page-save]")).toBeVisible();
+  await expect(page.locator("[data-scene-player]")).toBeVisible();
+
+  // Verneint: man bleibt.
+  await backLink(page).click();
+  await leaveDialog(page).getByRole("button", { name: "Speichern" }).click();
+  await liveDialog(page).getByRole("button", { name: "Abbrechen" }).click();
+  await page.waitForTimeout(300);
+  await expect(leaveDialog(page)).toBeHidden();
+  expect(page.url()).toBe(address);
+  expect([saved, sent]).toEqual([[], []]);
+
+  // Bejaht: erst gespeichert, dann gewechselt.
+  await page.goBack();
+  await leaveDialog(page).getByRole("button", { name: "Speichern" }).click();
+  await liveDialog(page).getByRole("button", { name: "Trotzdem speichern" }).click();
+  await expect.poll(() => saved.length).toBe(1);
+  expect(page.url()).toBe(address);
+  answerSave();
+  await expect(page.locator('[data-scene-row="main"]')).toBeVisible();
+  await expectGone(page);
 });

@@ -26,9 +26,10 @@ const many = { widgets: Array.from({ length: 16 }, (_, index): [string, Where[]]
   alerts: [...few.alerts, ...Array.from({ length: 42 }, (_, index): [string, string | null, Where[]] =>
     [index === 0 ? "Ein Alert mit einem Namen von 40 Zeichen" : `Zusatz ${String(index)}`, index % 3 ? "channel.cheer" : null, []])] };
 
-interface Filling { missing?: typeof few; isEmpty?: boolean }
+/** `crowd`: so viele Alerts liegen in der Szene, statt der fünf aus dem Bild. */
+interface Filling { missing?: typeof few; isEmpty?: boolean; crowd?: number }
 
-async function openFilled(page: Page, { missing = few, isEmpty = false }: Filling = {}): Promise<void> {
+async function openFilled(page: Page, { missing = few, isEmpty = false, crowd = alertsHere.length }: Filling = {}): Promise<void> {
   const response = await page.context().request.post("/__test/session", { headers: { origin } });
   expect(response.ok()).toBeTruthy();
   const cookie = response.headers()["set-cookie"]!.split(";", 1)[0]!;
@@ -40,7 +41,8 @@ async function openFilled(page: Page, { missing = few, isEmpty = false }: Fillin
     await route.fulfill({ response: real, json: change(await real.json() as never) });
   });
   await answer("/alerts", (data: { alerts: Array<{ doc: object }> }) => {
-    const here = isEmpty ? [] : alertsHere.map(([name, event], index) => ({ name, event, places: [{ overlay: "main",
+    const here = isEmpty ? [] : Array.from({ length: crowd }, (_, index): [string, string] =>
+      alertsHere[index] ?? [`Dabei ${String(index + 1)}`, "channel.cheer"]).map(([name, event], index) => ({ name, event, places: [{ overlay: "main",
       on: index !== 4, place: null }], frame: { w: 800, h: 300, x: 4 + index % 3 * 30, y: 8 + index % 2 * 40, sw: 22 } }));
     const away = missing.alerts.map(([name, event, places]) => ({ name, event,
       places: places.map((overlay) => ({ overlay, on: true, place: { x: 0, y: 0, sw: 20 } })), frame: { w: 800, h: 300, x: 1, y: 1, sw: 20 } }));
@@ -260,3 +262,169 @@ test("at 844 x 390 search, close and hits are reachable", async ({ page }) => {
   await item(page, "Leiste 1").first().click();
   await expect(page.locator('.scene-list-row[aria-current="true"]')).toBeInViewport({ ratio: 1 });
 });
+
+/* Der Editor als Ganzes. */
+
+type Region = "Kopf" | "Liste" | "Bühne" | "Einstellungen";
+
+/** Wo der Fokus steht und ob man ihn sieht. */
+const focused = (page: Page) => page.evaluate(() => {
+  const at = document.activeElement;
+  if (!at || at === document.body) return { region: "body", isRinged: false, name: "body" };
+  const region = [[".scene-head", "Kopf"], ["[data-scene-list]", "Liste"], ["[data-scene-middle]", "Bühne"], [".scene-settings-column", "Einstellungen"]]
+    .find(([selector]) => at.closest(selector!))?.[1] ?? "anderswo";
+  const style = getComputedStyle(at);
+  return { region, isRinged: style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) >= 2,
+    name: at.getAttribute("aria-label") ?? at.textContent?.trim().slice(0, 40) ?? at.tagName };
+});
+
+/** Eine Taste; danach steht der Fokus sichtbar auf etwas. */
+async function press(page: Page, key: string): Promise<void> {
+  await page.keyboard.press(key);
+  await expect.poll(async () => { const { isRinged, region, name } = await focused(page); return isRinged ? "" : `${region}: ${name}`; },
+    { message: `nach ${key}: kein sichtbarer Fokus` }).toBe("");
+}
+
+/** Tabulatortaste, bis das Ziel den Fokus hat. */
+async function tabTo(page: Page, target: Locator, key: "Tab" | "Shift+Tab" = "Tab"): Promise<void> {
+  for (let step = 0; step < 80; step += 1) {
+    await press(page, key);
+    if (await target.evaluate((element) => element === document.activeElement)) return;
+  }
+  throw new Error("Das Ziel ist mit der Tabulatortaste nicht zu erreichen.");
+}
+
+test("with keys alone: add, place, switch off, remove, bring back, test and save", async ({ page }) => {
+  // Viele Schritte, jeder einzeln geprüft.
+  test.slow();
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openFilled(page);
+  const saved: Array<{ alerts?: Array<{ id: number; placed?: boolean; on?: unknown }> }> = [];
+  await page.route("**/api/c/4567/overlays/main/content", async (route) => {
+    saved.push(route.request().postDataJSON() as (typeof saved)[number]);
+    await route.fulfill({ status: 200, json: { not_shown: [] } });
+  });
+
+  // Kopf, Liste, Bühne, Einstellungen, in dieser Reihenfolge.
+  await page.locator('[data-panel="scene"] .scene-back').focus();
+  await press(page, "Shift+Tab");
+  const regions: Region[] = [];
+  for (let step = 0; step < 80; step += 1) {
+    await page.keyboard.press("Tab");
+    const { region, isRinged, name } = await focused(page);
+    // Hinter der letzten Spalte endet die Seite.
+    if (region === "body" || region === "anderswo") break;
+    expect(isRinged, `${region}: ${name}`).toBe(true);
+    if (regions.at(-1) !== region) regions.push(region as Region);
+  }
+  expect(regions).toEqual(["Kopf", "Liste", "Bühne", "Einstellungen"]);
+
+  // Hinzufügen.
+  await page.locator('[data-panel="scene"] .scene-back').focus();
+  await tabTo(page, addButton(page));
+  await press(page, "Enter");
+  await expect(search(page)).toBeFocused();
+  await page.keyboard.type("Geschenk");
+  await press(page, "Enter");
+  await expect(row(page, "9006")).toBeFocused();
+
+  // Platzieren.
+  const framed = page.locator('[data-scene-stage] [data-scene-id="9006"]');
+  await tabTo(page, framed);
+  await press(page, "Enter");
+  const left = () => framed.evaluate((element) => (element as HTMLElement).style.left);
+  const before = await left();
+  await press(page, "ArrowRight");
+  await expect.poll(left).not.toBe(before);
+  await expect(framed).toBeFocused();
+
+  // Zurück in die Liste: Sie hält auf der gewählten Zeile.
+  await tabTo(page, row(page, "9006"), "Shift+Tab");
+  for (let step = 0; step < 12 && !await row(page, "9001").evaluate((element) => element === document.activeElement); step += 1) {
+    await press(page, "ArrowUp");
+  }
+  await expect(row(page, "9001")).toBeFocused();
+
+  // Ausschalten, entfernen, zurückholen.
+  await press(page, "Space");
+  await expect(row(page, "9001")).toHaveAccessibleName(/wird ausgeschaltet/u);
+  await press(page, "Delete");
+  await expect(page.getByRole("button", { name: "Zurückholen: Raid-Banner", exact: true }).first()).toBeFocused();
+  await press(page, "Enter");
+  await expect(row(page, "9001")).toBeFocused();
+  await expect(row(page, "9001")).not.toHaveAccessibleName(/wird entfernt/u);
+
+  // Testen.
+  const testButton = page.getByRole("button", { name: "Testen" });
+  await tabTo(page, testButton, "Shift+Tab");
+  await press(page, "Enter");
+  await expect(page.getByRole("listbox", { name: "Alerts in dieser Szene" })).toBeFocused();
+  await press(page, "Enter");
+  await expect(page.locator("[data-scene-player]")).toBeVisible();
+  await press(page, "Escape");
+  await expect(page.locator("[data-scene-player]")).toHaveCount(0);
+  await press(page, "Escape");
+  await expect(testButton).toBeFocused();
+
+  // Speichern.
+  await tabTo(page, page.locator("[data-page-save]"), "Shift+Tab");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => saved.length).toBe(1);
+  expect(saved[0]!.alerts).toEqual(expect.arrayContaining([expect.objectContaining({ id: 9006, placed: true }),
+    expect.objectContaining({ id: 9001, on: false })]));
+  await expect(page.locator("[data-page-save]")).toBeHidden();
+  await expect.poll(async () => (await focused(page)).region).not.toBe("body");
+});
+
+for (const [width, height] of [[1519, 739], [390, 844]] as const) {
+  test(`everything at once at ${String(width)} x ${String(height)}: full list, several chosen, one removed, both windows`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const isWide = width >= 900;
+    await openFilled(page, { missing: many, crowd: 31 });
+    const overflow = async () => (await layoutOf(page)).sideways;
+    const pageScrolls = () => page.evaluate(() => document.documentElement.scrollHeight > innerHeight);
+    await row(page, "9001").locator(".scene-list-title").click();
+    if (!isWide) await page.locator("[data-scene-several]").click();
+    await row(page, "9002").locator(".scene-list-title").click({ modifiers: isWide ? ["Shift"] : [] });
+    await row(page, "9003").getByRole("button", { name: /^Entfernen/u }).click();
+    await expect(row(page, "9003")).toHaveAccessibleName(/wird entfernt/u);
+    expect(await overflow()).toEqual([]);
+    if (isWide) expect(await pageScrolls()).toBe(false);
+    await shot(page, `gesamt-${String(width)}-mehrere-und-entfernt`);
+
+    await addButton(page).click();
+    await expectInView(page);
+    expect(await overflow()).toEqual([]);
+    await shot(page, `gesamt-${String(width)}-hinzufuegen`);
+    await page.keyboard.press("Escape");
+
+    await page.getByRole("button", { name: "Testen" }).click();
+    const window_ = page.getByRole("dialog", { name: "Alert testen" });
+    await expect(window_).toBeVisible();
+    const [box, image] = [await boxOf(window_), await boxOf(page.locator("[data-scene-stage]"))];
+    expect(box.x + box.width).toBeLessThanOrEqual(width + 0.5);
+    expect(box.x >= image.x + image.width || box.y >= image.y + image.height).toBe(true);
+    expect(await overflow()).toEqual([]);
+    await shot(page, `gesamt-${String(width)}-testen`);
+    await page.keyboard.press("Escape");
+    await expect(window_).toHaveCount(0);
+
+    if (!isWide) return;
+    for (const column of ["Liste", "Einstellungen"]) await page.getByRole("button", { name: `${column} ein- und ausklappen` }).click();
+    await expect(page.locator("[data-scene-list]")).toBeHidden();
+    expect(await overflow()).toEqual([]);
+    expect(await pageScrolls()).toBe(false);
+    await expect(page.locator("[data-scene-stage]")).toBeInViewport({ ratio: 1 });
+    await shot(page, `gesamt-${String(width)}-eingeklappt`);
+    await addButton(page).click();
+    await expectInView(page);
+    await shot(page, `gesamt-${String(width)}-eingeklappt-hinzufuegen`);
+    await page.keyboard.press("Escape");
+    // „Testen“ klappt die Einstellungen wieder auf.
+    await page.getByRole("button", { name: "Testen" }).click();
+    await expect(page.getByRole("dialog", { name: "Alert testen" })).toBeVisible();
+    await expect(page.locator("[data-scene-settings]")).toBeVisible();
+    expect(await pageScrolls()).toBe(false);
+    await shot(page, `gesamt-${String(width)}-eingeklappt-testen`);
+  });
+}
