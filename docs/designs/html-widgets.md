@@ -148,7 +148,7 @@ Eine eigene Art neben „Fremde Seite“, mit HTML, CSS und JavaScript in Alertw
 4. **Der Code ist nicht verborgen:** Er steht in API, Verlauf und Export, Schlüssel gehören nicht hinein. Nach einem Import ist nichts eingeblendet, fremder Code läuft also nie von selbst an.
 5. Das Dashboard führt ihn nicht aus.
 
-Zu den Fähigkeiten: `hello.caps` hat höchstens 8 Einträge. Mit „Fremde Seite“ nennt eine Seite höchstens sieben, genau einer ist frei.
+Zu den Fähigkeiten: `hello.caps` hat höchstens 12 Einträge. Heute nennt eine Seite höchstens 8.
 
 Schritt 1 verbaut nichts davon, denn er hält drei Dinge ein: Der Wert von `sandbox` hängt an der Art, nicht am Rahmen allgemein. Der gesperrte eigene Host gilt nur für eingetippte Adressen. Die Adresse liegt getrennt von den Einstellungen.
 

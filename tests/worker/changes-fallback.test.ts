@@ -303,10 +303,10 @@ describe("schema 17 and the fallback from a later schema", () => {
     expect(await schemaVersion(channel)).toBe("22");
   });
 
-  it("rejects schema 23", async () => {
+  it("rejects schema 24", async () => {
     const channel = await addChannel();
     await channelStub(channel.id).prepareSchema17ForTest();
-    await sql(channel, "UPDATE kv SET value = '23' WHERE key = 'schema_version'");
+    await sql(channel, "UPDATE kv SET value = '24' WHERE key = 'schema_version'");
     // Caught inside the object: a rejected RPC call would also surface there as an unhandled error.
     const outcome = await runInDurableObject(env.CHANNEL.getByName(channel.id), async (instance: unknown) => {
       try {
