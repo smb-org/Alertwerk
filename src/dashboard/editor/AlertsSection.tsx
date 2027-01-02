@@ -72,7 +72,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
   onOpenScene?: (target?: SceneTarget, scene?: string) => void;
   /** Zur Liste der Szenen. */
   onOpenScenes?: () => void;
-  onOpenAlerts?: (alertId?: number) => void;
+  onOpenAlerts?: (alertId?: number, leaveChecked?: boolean) => void;
   onOpenRules?: () => void;
   /** Ruft `open` auf, sobald man die Szene für diesen Alert verlassen darf, vielleicht erst nach einer Rückfrage. */
   leaveForAlert?: (name: string, open: () => void) => void;
@@ -659,7 +659,7 @@ export function AlertsSection({ channelId, active = true, editorActive = active,
         // Nach „Verwerfen“ oder „Speichern“ gilt der gespeicherte Stand, nicht der vom Klick.
         const saved = queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts ?? [];
         const alert = applyUsage(saved, ruleRows).find((item) => item.id === id && item.record_id === record_id);
-        if (alert) open(alert, onOpenAlerts);
+        if (alert) open(alert, () => onOpenAlerts(undefined, true));
       })} />
   </div>;
 }

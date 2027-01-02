@@ -198,7 +198,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   topfiQuery: UseQueryResult<TopfiResponse>;
   widgetsQuery: UseQueryResult<WidgetView[]>;
   scenesQuery: UseQueryResult<OverlayInfo[]>;
-  onOpenAlerts?: (alertId?: number) => void;
+  onOpenAlerts?: (alertId?: number, leaveChecked?: boolean) => void;
   onOpenRules?: () => void;
 }): SceneEdits {
   const queryClient = useQueryClient();
@@ -380,6 +380,11 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     };
     const hidden = after !== "conflict" && autoShown.current ? notShownOf(autoShown.current, fresh) : [];
     autoShown.current = null;
+    const keepCreatedAlertsFor = (draft: SceneDraft): void => {
+      const records = new Set(Object.values(draft.pendingRules).map(({ alert }) => alert.record_id));
+      createdAlerts.current = new Set([...createdAlerts.current].filter((recordId) => records.has(recordId)));
+      setCreatedAlertsForLeave({ scene: shownKey, records });
+    };
     const tellSaved = (): void => {
       if (hidden.length > 0) toast(`Szene gespeichert. ${notShownText(hidden)}`, "hint");
       // Nach einer Antwort steht es schon da.
@@ -389,8 +394,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     if (after === "saved" || confirmedSentRule || isAbandoned.current || current.scene !== shownKey) {
       const abandoned = isAbandoned.current || current.scene !== shownKey;
       const remaining = abandoned ? emptyDraft(shownKey) : leaveOnlyUnsentRules();
-      const savedAlertRules = new Set(sentRules.map(({ alert }) => alert.record_id));
-      createdAlerts.current = new Set([...createdAlerts.current].filter((recordId) => !savedAlertRules.has(recordId)));
+      keepCreatedAlertsFor(remaining);
       if (confirmedSentRule) tellSaved();
       sentRuleRecords.current.clear();
       go(OPEN, remaining);
@@ -400,6 +404,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     if (after === "conflict") toast(ruleConflict ? sceneRuleConflictText(ruleConflict.name, ruleConflict.code) : conflictText(reconciled), "error");
     else if (isEmptyDraft(reconciled.draft) && reconciled.removed.length === 0) {
       tellSaved();
+      keepCreatedAlertsFor(emptyDraft(shownKey));
       sentRuleRecords.current.clear();
       go(OPEN, emptyDraft(shownKey));
       return true;

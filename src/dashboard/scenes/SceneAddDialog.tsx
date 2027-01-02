@@ -92,8 +92,11 @@ export function SceneAddDialog({ sceneName, start, stock, pending, copyPending, 
   useEffect(() => registerBackStop(() => close.current()), []);
   // Ein Abruf kann den Eintrag mit dem Fokus wegnehmen: Der Fokus bleibt im Fenster.
   useLayoutEffect(() => {
-    if (!dialog.current!.contains(document.activeElement)) search.current!.focus({ preventScroll: true });
-  }, [stock]);
+    if (!dialog.current!.contains(document.activeElement)) {
+      const form = alertFormOpen ? dialog.current!.querySelector<HTMLElement>("[data-scene-new-alert]") : null;
+      (form ?? search.current!).focus({ preventScroll: true });
+    }
+  }, [alertFormOpen, isLocked, problem, stock]);
 
   useMarkMore(dialog, ".scene-add-list");
 

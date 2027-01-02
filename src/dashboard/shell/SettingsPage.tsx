@@ -280,7 +280,11 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 leaveForAlert={(name, open) => {
                   if (canLeaveView({ view: activeSection, detail }, { view: "alerts", detail: null }, open, name)) open();
                 }}
-                onOpenAlerts={(alertId) => { if (alertId === undefined) show("alerts"); else jumpTo({ kind: "alert", alertId }); }}
+                onOpenAlerts={(alertId, leaveChecked) => {
+                  if (alertId !== undefined) jumpTo({ kind: "alert", alertId });
+                  else if (leaveChecked) show("alerts");
+                  else selectSection("alerts");
+                }}
                 onOpenRules={() => selectSection("rules")}
                 onOpenTopfiSettings={() => selectSection("topfi")}
                 onOpenWidget={(widgetId) => jumpTo({ kind: "widget", widgetId })}

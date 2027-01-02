@@ -333,6 +333,7 @@ test("Name vergeben bleibt am Feld und meldet den vorhandenen Alert", async ({ p
     await expect(form.getByLabel("Name")).toHaveValue(name);
     await expect(form.getByLabel("Name")).toHaveAttribute("aria-invalid", "true");
     await expect(form.getByRole("alert")).toContainText("Ein Alert mit diesem Namen existiert bereits.");
+    await expect(form.getByLabel("Name")).toBeFocused();
     await form.getByRole("button", { name: "Anlegen" }).click();
     await expect.poll(() => attempts).toBe(2);
     await expect(form.getByRole("alert")).toContainText("Ein Alert mit diesem Namen existiert bereits.");

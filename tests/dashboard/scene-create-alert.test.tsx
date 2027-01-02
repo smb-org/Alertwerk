@@ -103,6 +103,34 @@ describe("neuer Alert aus einer Szene", () => {
     expect(server.sceneRules).toHaveLength(1);
     expect(server.alerts.at(-1)!.places).toContainEqual(expect.objectContaining({ overlay: "irl", on: true }));
     expect(server.reads).toContain("/rules");
+
+    act(() => { editor.edits!.switchOn([41], true); });
+    expect(getDraftSnapshot().get("scene")?.leaveNote).toBeUndefined();
+  });
+
+  it("vergisst einen gespeicherten Alert ohne Regel im Verlassen-Hinweis", async () => {
+    await openScene("irl");
+    const result = await act(async () => editor.createAlert!.create({ name: "Ohne Auslöser", preset: "card" }));
+    if (!result || !("alert" in result)) throw new Error("Der Alert wurde nicht angelegt.");
+    expect(editor.edits!.putNewAlert(result.alert)).toBe(true);
+    await waitFor(() => expect(editor.edits!.isDirty).toBe(true));
+    await save();
+
+    act(() => { editor.edits!.switchOn([41], true); });
+
+    expect(editor.edits!.isDirty).toBe(true);
+    expect(getDraftSnapshot().get("scene")?.leaveNote).toBeUndefined();
+  });
+
+  it("vergisst gespeicherte Alerts im Verlassen-Hinweis, auch wenn der Entwurf danach erneut geändert wird", async () => {
+    await openScene("irl");
+    await createPendingAlert();
+    await save();
+
+    act(() => { editor.edits!.switchOn([41], true); });
+
+    expect(editor.edits!.isDirty).toBe(true);
+    expect(getDraftSnapshot().get("scene")?.leaveNote).toBeUndefined();
   });
 
   it("behält nach verlorener Antwort ohne Schreibvorgang die Regelkennung für den nächsten Versuch", async () => {

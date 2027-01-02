@@ -32,6 +32,9 @@ export function SceneNewAlertForm({ pending, locked, problem, rules, pendingRule
   const submitted = useRef(false);
 
   useLayoutEffect(() => { nameInput.current?.focus({ preventScroll: true }); }, []);
+  useLayoutEffect(() => {
+    if (problem?.field === "name") nameInput.current?.focus({ preventScroll: true });
+  }, [problem]);
 
   const ordered = (type: string) => rulesForSceneTrigger(type, rules ?? []);
   const ruleCount = (type: string): number => (rules?.filter((rule) => rule.event_type === type).length ?? 0) +
@@ -64,7 +67,7 @@ export function SceneNewAlertForm({ pending, locked, problem, rules, pendingRule
     onCreate({ name: trimmed, preset, ...(activeEventType ? { eventType: activeEventType, ruleRecordId } : {}) });
   }
 
-  return <form className="scene-new-alert" data-scene-new-alert onSubmit={submit}>
+  return <form className="scene-new-alert" data-scene-new-alert tabIndex={-1} onSubmit={submit}>
     <h3>Neuer Alert</h3>
     <label className="scene-new-alert-field scene-new-alert-name">
       <span>Name</span>

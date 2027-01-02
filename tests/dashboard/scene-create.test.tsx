@@ -24,7 +24,7 @@ beforeEach(() => {
   server.alerts = [alertWith(size, [], { name: "Raid" })];
   server.widgets = [];
 });
-afterEach(() => { clearToast(); vi.restoreAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear(); });
+afterEach(() => { clearToast(); vi.restoreAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear(); document.body.removeAttribute("tabindex"); });
 
 const addButton = () => document.querySelector<HTMLButtonElement>("[data-scene-add]")!;
 const dialog = () => screen.queryByRole("dialog");
@@ -40,6 +40,11 @@ const problem = () => document.querySelector("dialog [data-add-problem]");
 const nameField = () => document.querySelector<HTMLInputElement>("[data-scene-content] [data-widget-name]");
 const alertName = () => inDialog().getByLabelText("Name") as HTMLInputElement;
 const alertTrigger = () => document.querySelector("[data-scene-new-alert] select")!;
+function loseFocusToBody(field: HTMLElement): void {
+  field.blur();
+  document.body.tabIndex = -1;
+  document.body.focus();
+}
 
 async function open(sceneKey = "main") {
   const view = await openScene(sceneKey);
@@ -274,15 +279,51 @@ describe("Neu anlegen", () => {
     await open();
     fireEvent.click(kind("alert"));
     fireEvent.change(alertName(), { target: { value: "Geburtstag" } });
+    const release = holdWrites();
     fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(alertName()).toBeDisabled());
+    act(() => { loseFocusToBody(alertName()); });
+    expect(document.activeElement).toBe(document.body);
+    await release();
     await waitFor(() => expect(alertName()).toHaveAttribute("aria-invalid", "true"));
     expect(alertName().getAttribute("aria-describedby")).not.toBeNull();
     expect(alertName()).toHaveValue("Geburtstag");
     expect(alertName()).toHaveAttribute("aria-invalid", "true");
+    expect(alertName()).toHaveFocus();
     expect(dialog()).not.toBeNull();
     fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
     expect(alertPosts()).toHaveLength(2);
     await waitFor(() => expect(dialog()).toBeNull());
+  });
+
+  it("behält nach einer anderen Ablehnung den Fokus im Alert-Formular", async () => {
+    server.refuse = (call) => call.path === "/alerts"
+      ? Response.json({ error: "alert_limit" }, { status: 409 }) : null;
+    await open();
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertName(), { target: { value: "Grenzfall" } });
+    const release = holdWrites();
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(alertName()).toBeDisabled());
+    act(() => { loseFocusToBody(alertName()); });
+    expect(document.activeElement).toBe(document.body);
+    await release();
+    await waitFor(() => expect(inDialog().getByRole("alert")).toHaveTextContent("Die maximale Anzahl an Alerts ist erreicht."));
+
+    expect(inDialog().getByRole("heading", { name: "Neuer Alert" }).closest("form")?.contains(document.activeElement)).toBe(true);
+  });
+
+  it("gibt das Alert-Formular frei, wenn das Nachladen sofort fehlschlägt", async () => {
+    await open();
+    server.refuse = (call) => call.path === "/alerts" ? Response.json({ error: "offline" }, { status: 503 }) : null;
+    server.misread = (path) => path === "/alerts" ? Response.json({ error: "offline" }, { status: 503 }) : null;
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertName(), { target: { value: "Unklar" } });
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+
+    await waitFor(() => expect(problem()).toHaveTextContent("Ob der Alert angelegt wurde, ist unklar."));
+    expect(alertName()).not.toBeDisabled();
+    expect(dialog()).not.toBeNull();
   });
 
   it("sperrt Neu anlegen und das offene Formular, solange eine Widget-Kopie läuft", async () => {
@@ -522,7 +563,7 @@ describe("Angelegt, aber das Neuladen hängt", () => {
     expect(document.querySelectorAll('.scene-list-row[data-target-id^="widget:"]')).toHaveLength(2);
   });
 
-  it("bricht den abgelaufenen Alert-Abruf ab und ignoriert seine späte Antwort", async () => {
+  it("lädt Alerts nach drei Sekunden im Hintergrund weiter und bricht den Abruf beim nächsten Anlegen ab", async () => {
     const { client } = await open();
     const fetcher = globalThis.fetch;
     const signals: Array<AbortSignal | undefined> = [];
@@ -542,10 +583,19 @@ describe("Angelegt, aber das Neuladen hängt", () => {
     await waitFor(() => expect(late).toBeTypeOf("function"));
     await pass(3_100);
     await waitFor(() => expect(problem()).toHaveTextContent("Ob der Alert angelegt wurde, ist unklar."));
-    const newer = alertWith(size, [], { id: 99, record_id: "from-another-tab", name: "Nebenan" });
-    client.setQueryData(keys.alerts("1234"), { alerts: [...oldAlerts, newer] });
-    await act(async () => { late(Response.json({ alerts: oldAlerts })); await Promise.resolve(); await Promise.resolve(); });
+    expect(signals.at(-1)?.aborted).toBe(false);
+
+    server.misread = null;
+    server.refuse = null;
+    const result = await act(async () => editor.createAlert!.create({ name: "Danach angelegt", preset: "card" }));
+    if (!result || !("alert" in result)) throw new Error("Der Alert wurde nicht angelegt.");
     expect(signals.at(-1)?.aborted).toBe(true);
+    const newer = alertWith(size, [], { id: 99, record_id: "from-another-tab", name: "Nebenan" });
+    client.setQueryData(keys.alerts("1234"), (current: { alerts: typeof oldAlerts } | undefined) => ({
+      alerts: [...(current?.alerts ?? oldAlerts), newer]
+    }));
+    await act(async () => { late(Response.json({ alerts: oldAlerts })); await Promise.resolve(); await Promise.resolve(); });
+    expect(client.getQueryData<{ alerts: WidgetView[] }>(keys.alerts("1234"))?.alerts).toContainEqual(result.alert);
     expect(client.getQueryData<{ alerts: WidgetView[] }>(keys.alerts("1234"))?.alerts).toContainEqual(newer);
   });
 

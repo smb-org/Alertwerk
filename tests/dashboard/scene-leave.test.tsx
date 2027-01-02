@@ -5,6 +5,7 @@ import { keys } from "../../src/dashboard/data/keys";
 import { getDraftSnapshot } from "../../src/dashboard/shell/drafts";
 import { SettingsPage } from "../../src/dashboard/shell/SettingsPage";
 import { clearToast } from "../../src/dashboard/shell/toast";
+import type { EditorAlert } from "../../src/dashboard/editor/preview";
 import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import type { OverlayInfo, SceneContent } from "../../src/shared/overlays";
 import type { WidgetView } from "../../src/shared/widgets";
@@ -68,6 +69,13 @@ beforeEach(() => {
       // Geschrieben, aber die Antwort kommt nicht an.
       if (outcome === "lost") return Response.json({ error: "internal" }, { status: 502 });
       return result.answer;
+    }
+    if (path === "/alerts" && init.method === "POST") {
+      const body = JSON.parse(String(init.body)) as { name: string; doc: EditorAlert["doc"] };
+      const id = Math.max(...state.alerts.map(({ id: alertId }) => alertId)) + 1;
+      const created = { ...alert(id, body.name), record_id: `record-${String(id)}`, revision: 1, doc: body.doc, places: [] };
+      state.alerts = [...state.alerts, created];
+      return Response.json(created);
     }
     switch (path) {
       case "/api/channels": return Response.json({ user_id: "1234", channels: [
@@ -161,6 +169,26 @@ describe("Dialog beim Verlassen", () => {
     // Danach fragt der nächste Versuch wieder.
     act(() => openView("Regeln"));
     expect(dialog()).not.toBeNull();
+  });
+
+  it("fragt beim Weg zu Alerts aus einer Verwerfen-Meldung erneut nach, wenn die Szene danach geändert wurde", async () => {
+    await dirtyScene();
+    fireEvent.click(document.querySelector("[data-scene-add]")!);
+    fireEvent.click(document.querySelector('[data-add-kind="alert"]')!);
+    fireEvent.change(document.querySelector<HTMLInputElement>("[data-scene-new-alert] input")!,
+      { target: { value: "Meldungsalert" } });
+    fireEvent.click(screen.getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(document.querySelector("[data-page-discard]")!);
+    const goToAlerts = await screen.findByRole("button", { name: "Zu „Alerts“" });
+
+    fireEvent.click(row("41")!.querySelector<HTMLButtonElement>("[aria-pressed]")!);
+    expect(isDirty()).toBe(true);
+    fireEvent.click(goToAlerts);
+
+    expect(dialog()).not.toBeNull();
+    expect(dialog()).toHaveTextContent("bevor du Alerts öffnest.");
+    expect(hash()).toBe("#szenen/main");
   });
 
   it("schließt mit „Zurück“ nur das Fenster „Hinzufügen“, ohne zu fragen", async () => {
