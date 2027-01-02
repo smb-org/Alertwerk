@@ -141,7 +141,8 @@ export interface SceneEdits {
 /** Was den Stand neu laden ließ: gespeichert, abgelehnt, oder keine Antwort. */
 type Outcome = "saved" | "conflict" | "unclear";
 type RuleConflict = { name?: string; code: string };
-type ReloadPhase = { kind: "loading" | "failed"; after: Outcome; sentRules: readonly SceneRule[]; ruleConflict?: RuleConflict };
+type ReloadPhase = { kind: "loading" | "failed"; after: Outcome; sentRules: readonly SceneRule[]; proofRules: readonly SceneRule[];
+  ruleConflict?: RuleConflict };
 type Phase = { kind: "open" } | { kind: "saving" } | ReloadPhase;
 
 const OPEN: Phase = { kind: "open" };
@@ -228,6 +229,8 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const created = useRef(new Set<string>());
   /** Alerts, die aus dieser Szene stammen und noch nicht darin gespeichert sind. */
   const createdAlerts = useRef(new Set<string>());
+  /** Regelkennungen, die in einem unklaren Auftrag bereits gesendet wurden. */
+  const sentRuleRecords = useRef(new Set<string>());
   const [createdAlertsForLeave, setCreatedAlertsForLeave] = useState<{ scene: string; records: ReadonlySet<string> }>(() =>
     ({ scene: key, records: new Set() }));
   const openWidget = useRef(onOpenWidget);
@@ -270,7 +273,12 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     if (found.length > 0) setTaken(found);
   }
   // Auch wer die Szene verlässt, hat den Entwurf verworfen.
-  useEffect(() => { isAbandoned.current = true; created.current.clear(); createdAlerts.current.clear(); }, [key]);
+  useEffect(() => {
+    isAbandoned.current = true;
+    created.current.clear();
+    createdAlerts.current.clear();
+    sentRuleRecords.current.clear();
+  }, [key]);
   if (resized && (resized.key !== key || !active)) setResized(null);
   useEffect(() => { if (notice) toast(notice.text, "error"); }, [notice]);
 
@@ -332,8 +340,8 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
    * alles gespeichert ist, auch wenn die Antwort darauf verloren ging.
    */
   const reload = useCallback(async (after: Outcome, sentRules: readonly SceneRule[] = [],
-    ruleConflict?: RuleConflict): Promise<boolean> => {
-    const loading: ReloadPhase = { kind: "loading", after, sentRules, ...(ruleConflict ? { ruleConflict } : {}) };
+    ruleConflict?: RuleConflict, proofRules: readonly SceneRule[] = []): Promise<boolean> => {
+    const loading: ReloadPhase = { kind: "loading", after, sentRules, proofRules, ...(ruleConflict ? { ruleConflict } : {}) };
     go(loading);
     const cached = () => queryClient.getQueryData<AlertsResponse>(keys.alerts(channelId))?.alerts;
     const atStart = cached();
@@ -363,7 +371,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
       queryClient.getQueryData(keys.widgets(channelId)),
       queryClient.getQueryData(keys.overlays(channelId)), queryClient.getQueryData(keys.config(channelId)),
       queryClient.getQueryData(keys.topfi(channelId)));
-    const confirmedSentRule = after === "unclear" && sentRules.some(({ record_id }) => hasSavedRuleRecord(fresh, record_id));
+    const confirmedSentRule = after === "unclear" && proofRules.some(({ record_id }) => hasSavedRuleRecord(fresh, record_id));
     const leaveOnlyUnsentRules = (): SceneDraft => {
       const currentRules = pruneDraft(current, fresh).pendingRules;
       const sent = new Set(sentRules.map(({ record_id }) => record_id));
@@ -384,6 +392,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
       const savedAlertRules = new Set(sentRules.map(({ alert }) => alert.record_id));
       createdAlerts.current = new Set([...createdAlerts.current].filter((recordId) => !savedAlertRules.has(recordId)));
       if (confirmedSentRule) tellSaved();
+      sentRuleRecords.current.clear();
       go(OPEN, remaining);
       return after === "saved" || confirmedSentRule;
     }
@@ -391,6 +400,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     if (after === "conflict") toast(ruleConflict ? sceneRuleConflictText(ruleConflict.name, ruleConflict.code) : conflictText(reconciled), "error");
     else if (isEmptyDraft(reconciled.draft) && reconciled.removed.length === 0) {
       tellSaved();
+      sentRuleRecords.current.clear();
       go(OPEN, emptyDraft(shownKey));
       return true;
     } else toast(unclearText(reconciled.conflicts.length > 0), "error");
@@ -399,8 +409,12 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   }, [channelId, go, queryClient, store]);
 
   /** Nach einem Fehler beim Speichern. Sagt wie `reload`, ob trotzdem alles gespeichert ist. */
-  const refused = useCallback(async (error: unknown, sent: SceneDraft, sentRules: readonly SceneRule[]): Promise<boolean> => {
-    if (!(error instanceof ApiError) || (error.status >= 500 && !refusedCodes.has(error.code))) return reload("unclear", sentRules);
+  const refused = useCallback(async (error: unknown, sent: SceneDraft, sentRules: readonly SceneRule[],
+    proofRules: readonly SceneRule[]): Promise<boolean> => {
+    if (!(error instanceof ApiError) || (error.status >= 500 && !refusedCodes.has(error.code))) {
+      for (const { record_id } of proofRules) sentRuleRecords.current.add(record_id);
+      return reload("unclear", sentRules, undefined, proofRules);
+    }
     if (conflictCodes.has(error.code)) {
       if (error.data?.kind === "rule" && (error.code === "rule_alert_off" || error.code === "record_identity_conflict")) {
         const recordId = typeof error.data.record_id === "string" ? error.data.record_id : undefined;
@@ -447,6 +461,8 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     }
     const body = requestBody(sent, stand);
     if (!body) return;
+    const sentRules = body.rules ?? [];
+    const proofRules = sentRules.filter(({ record_id }) => !sentRuleRecords.current.has(record_id));
     isAbandoned.current = false;
     alertsBefore.current = stand.alerts;
     const auto = autoShownOf(sent, body);
@@ -455,10 +471,11 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
     go({ kind: "saving" });
     try { auto.result = await saveSceneContent(channelId, sent.scene, body); }
     catch (error) {
-      if (await refused(error, sent, body.rules ?? [])) return;
+      if (await refused(error, sent, sentRules, proofRules)) return;
       throw error;
     }
     toast("Szene gespeichert.");
+    sentRuleRecords.current.clear();
     created.current.clear();
     if (body.size) setResized({ key: sent.scene, size: body.size.to });
     await reload("saved", body.rules ?? []);
@@ -467,6 +484,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const discard = useCallback((): void => {
     const { phase: { kind }, key: shownKey, saved: stand, draft: current } = live.current;
     isAbandoned.current = kind !== "open";
+    sentRuleRecords.current.clear();
     if (kind === "saving" || kind === "loading") return;
     const left = (stand.widgets ?? []).filter((widget) => created.current.has(widget.record_id)
       && widgetInScene(widget, shownKey).place === null);
@@ -614,7 +632,7 @@ export function useSceneDraft({ channelId, store, shown, active, backgroundPendi
   const message = stuck === null ? loadMessage : stuck === "saved" ? "Gespeichert. Der neue Stand ließ sich nicht laden."
     : isEmptyDraft(draft) ? "Keine Verbindung." : "Keine Verbindung. Dein Entwurf bleibt hier.";
   const remedy = stuck !== null ? { label: "Neu laden", run: () => {
-    if (phase.kind === "failed") void reload(phase.after, phase.sentRules, phase.ruleConflict);
+    if (phase.kind === "failed") void reload(phase.after, phase.sentRules, phase.ruleConflict, phase.proofRules);
     else void reload(stuck);
   }, isRunning: phase.kind !== "failed" }
     : hasFailed || widgetsQuery.isError ? { label: "Erneut laden", run: () => { void retry(); }, isRunning: isRetrying } : null;

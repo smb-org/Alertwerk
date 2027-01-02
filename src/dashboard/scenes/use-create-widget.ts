@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { WidgetKind, WidgetView } from "../../shared/widgets";
 import { keys } from "../data/keys";
-import { isWholeWidget, useWidgetWrites } from "../widgets/widget-data";
+import { isWholeWidget, readWidgets, useWidgetWrites } from "../widgets/widget-data";
 import { copyProblem, createProblem, type CreateProblem } from "./scene-add";
 
 /** `isLeft`: Die Szene wurde währenddessen verlassen; dann kommt nichts mehr in ihren Entwurf. */
@@ -18,6 +18,24 @@ const silent = (): void => undefined;
 const ANSWER_MS = 15_000;
 /** So lange warten der Grund und eine lückenhafte Antwort darauf, dass die Liste neu da ist. */
 const RELOAD_MS = 3_000;
+
+/** Die Liste nach einer Ablehnung kurz nachladen und eine späte Antwort verwerfen. */
+async function reloadWidgets(queryClient: ReturnType<typeof useQueryClient>, channelId: string): Promise<void> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reload = async (): Promise<void> => {
+    await queryClient.cancelQueries({ queryKey: keys.widgets(channelId), exact: true });
+    const widgets = await readWidgets(channelId, controller.signal);
+    if (!controller.signal.aborted) queryClient.setQueryData(keys.widgets(channelId), widgets);
+  };
+  try {
+    await Promise.race([reload().catch(() => undefined), new Promise<void>((resolve) => {
+      timer = setTimeout(() => { controller.abort(); resolve(); }, RELOAD_MS);
+    })]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 export function useCreateWidget(channelId: string, isActive: boolean) {
   const queryClient = useQueryClient();
@@ -48,8 +66,7 @@ export function useCreateWidget(channelId: string, isActive: boolean) {
       return { isLeft: attempt.isLeft, ...(widget ? { widget } : { createdName: attempt.name! }) };
     } catch (error) {
       // Der Grund soll neben der Liste stehen, die dazu passt. Ohne Antwort kommt er allein.
-      await Promise.race([queryClient.invalidateQueries({ queryKey: keys.widgets(channelId) }),
-        new Promise((done) => { setTimeout(done, RELOAD_MS); })]);
+      await reloadWidgets(queryClient, channelId);
       const found = createProblem(error, kind, attempt.name !== null);
       if (!attempt.isLeft) setProblem(found);
       return { problem: found, isLeft: attempt.isLeft };
@@ -85,8 +102,7 @@ export function useCreateWidget(channelId: string, isActive: boolean) {
         ? state.data?.find(({ record_id }) => record_id === widget.record_id) : undefined;
       return { isLeft: attempt.isLeft, widget: saved, ...(requireFreshSource ? { source } : {}) };
     } catch (error) {
-      await Promise.race([queryClient.invalidateQueries({ queryKey: keys.widgets(channelId) }),
-        new Promise((done) => { setTimeout(done, RELOAD_MS); })]);
+      await reloadWidgets(queryClient, channelId);
       const found = copyProblem(error, attempt.name !== null);
       if (!found.isUnclear) copyNames.current.delete(key);
       if (!attempt.isLeft) setCopyProblem(found);

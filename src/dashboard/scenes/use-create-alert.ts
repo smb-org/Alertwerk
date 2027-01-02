@@ -17,9 +17,9 @@ const RELOAD_MS = 3_000;
 interface Attempt { isLeft: boolean; name: string | null; sceneKey?: string }
 export type CreateAlertResult = { isLeft: boolean } & ({ alert: EditorAlert; rule?: SceneRule } | { problem: CreateProblem });
 
-async function reloadAlerts(queryClient: ReturnType<typeof useQueryClient>, channelId: string): Promise<void> {
-  const found = await request<AlertsResponse>(`/api/c/${encodeURIComponent(channelId)}/alerts`);
-  if (Array.isArray(found.alerts)) queryClient.setQueryData(keys.alerts(channelId), found);
+async function reloadAlerts(queryClient: ReturnType<typeof useQueryClient>, channelId: string, signal: AbortSignal): Promise<void> {
+  const found = await request<AlertsResponse>(`/api/c/${encodeURIComponent(channelId)}/alerts`, { signal });
+  if (!signal.aborted && Array.isArray(found.alerts)) queryClient.setQueryData(keys.alerts(channelId), found);
 }
 
 function isWholeAlert(value: unknown): value is EditorAlert {
@@ -74,9 +74,10 @@ export function useCreateAlert(channelId: string, isActive: boolean, sceneKey?: 
       return { alert, ...(rule ? { rule } : {}), isLeft: attempt.isLeft || attempt.sceneKey !== currentScene.current };
     } catch (error) {
       let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+      const reloadDeadline = new AbortController();
       try {
-        await Promise.race([reloadAlerts(queryClient, channelId).catch(() => undefined),
-          new Promise<void>((resolve) => { reloadTimer = setTimeout(resolve, RELOAD_MS); })]);
+        await Promise.race([reloadAlerts(queryClient, channelId, reloadDeadline.signal).catch(() => undefined),
+          new Promise<void>((resolve) => { reloadTimer = setTimeout(() => { reloadDeadline.abort(); resolve(); }, RELOAD_MS); })]);
       } finally {
         if (reloadTimer !== undefined) clearTimeout(reloadTimer);
       }

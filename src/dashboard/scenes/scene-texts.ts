@@ -1,5 +1,5 @@
 /** Texte zu den Szenen. */
-import { OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, type OverlayInfo } from "../../shared/overlays";
+import { OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, SCENE_RULE_LIMIT, type OverlayInfo } from "../../shared/overlays";
 import { WIDGET_PLACE_LIMIT, type WidgetKind } from "../../shared/widgets";
 import { ApiError } from "../data/api";
 import { channelError, sceneMessages } from "../sections/channel-errors";
@@ -10,6 +10,7 @@ import { contentFieldOf } from "./scene-content";
 import { isEmptyDraft, type ContentBlock, type NamedItem, type RowChange, type ShowBlock, type TakenContent } from "./scene-draft";
 
 const sizeText = `Breite und Höhe müssen zwischen ${String(OVERLAY_SIZE_MIN)} und ${String(OVERLAY_SIZE_MAX)} Pixeln liegen.`;
+export const SCENE_RULE_LIMIT_TEXT = `Mit einem „Speichern“ gehen höchstens ${String(SCENE_RULE_LIMIT)} neue Auslöser. Speichere die Szene, dann geht der nächste.`;
 
 const fieldTexts: Record<string, string> = {
   "name text": `Gib einen Namen mit 1 bis ${String(OVERLAY_NAME_MAX)} Zeichen ein.`,

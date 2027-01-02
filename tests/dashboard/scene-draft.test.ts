@@ -201,6 +201,11 @@ describe("adding and taking out a widget", () => {
       name: "Neuer Banner", settings: { ...original.settings, items: [{ ...item, text: "Neuer Text" }] },
       places: [{ overlay: "main", place: { x: 70, y: 30, sw: 20 } }], shown_in: ["main"]
     });
+    const restored = setWidgetPlaced(copied, { ...saved, widgets: [...saved.widgets!, copy] }, original.record_id, true);
+    expect(requestBody(restored, { ...saved, widgets: [...saved.widgets!, copy] })!.widgets).toEqual([
+      { id: original.id, record_id: original.record_id, shown: true, x: { from: 40, to: 70 } },
+      requestBody(copied, { ...saved, widgets: [...saved.widgets!, copy] })!.widgets![1]
+    ]);
   });
 
   it("copies the refreshed place and eye unless this tab has its own changes", () => {

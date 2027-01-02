@@ -460,7 +460,9 @@ export function replaceWidgetWithCopy(draft: SceneDraft, saved: SceneData, sourc
   if (!sourceState.place) return draft;
 
   const existing = sourceDraft ?? { id: source.id, record_id: source.record_id, name: source.name };
-  const removed: WidgetDraft = { id: source.id, record_id: source.record_id, name: existing.name, placed: false };
+  const removed: WidgetDraft = { ...existing, placed: false };
+  // Der bearbeitete Inhalt wandert zur Kopie; am Original ruhen nur Platz und Auge.
+  delete removed.content;
   const copyBase: WidgetDraft = { id: copy.id, record_id: copy.record_id, name: copy.name, placed: true,
     shown: sourceState.shown, copied: true };
   const positioned = withPlace(copyBase, DEFAULT_WIDGET_PLACE, sourceState.place);

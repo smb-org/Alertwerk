@@ -4,8 +4,10 @@ import { keys } from "../../src/dashboard/data/keys";
 import { backStop } from "../../src/dashboard/shell/back-stop";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import { clearToast } from "../../src/dashboard/shell/toast";
+import { SCENE_RULE_LIMIT } from "../../src/shared/overlays";
 import { WIDGET_LIMIT, type WidgetView } from "../../src/shared/widgets";
-import { alertWith, contents, createWidget, discard, inValues, irl, openScene, reopened, row, save, saveButton, scene, server, startServer,
+import { createSceneRule } from "../../src/dashboard/scenes/scene-new-alert";
+import { alertWith, contents, createWidget, discard, editor, inValues, irl, openScene, reopened, row, save, saveButton, scene, server, startServer,
   widget, removeAt } from "./scene-editor-utils";
 
 vi.mock("../../src/dashboard/shell/live-ask", async (importOriginal) =>
@@ -157,6 +159,31 @@ describe("Neu anlegen", () => {
     expect(inDialog().getByRole("option", { name: /Raid.*Liste voll/u })).toBeDisabled();
   });
 
+  it("sperrt weitere Auslöser bei zehn ausstehenden Regeln, zählt ruhende mit und erlaubt „Noch nichts“", async () => {
+    const { client } = await open();
+    const pending = Array.from({ length: SCENE_RULE_LIMIT }, (_, index) => alertWith(size, [], {
+      id: 100 + index, record_id: `pending-${String(index)}`, name: `Ausstehender Alert ${String(index)}`, places: []
+    }));
+    server.alerts = [...server.alerts, ...pending];
+    client.setQueryData(keys.alerts("1234"), { alerts: server.alerts });
+    fireEvent.click(kind("alert"));
+    await waitFor(() => expect(alertTrigger()).toBeEnabled());
+    fireEvent.change(alertTrigger(), { target: { value: "channel.raid" } });
+    act(() => pending.forEach((alert, index) => {
+      editor.edits!.putNewAlert(alert, createSceneRule(alert, "channel.raid", `pending-rule-${String(index)}`));
+      if (index === 0) editor.edits!.switchOn([alert.id], false);
+    }));
+
+    expect(alertTrigger()).toHaveValue("");
+    expect(inDialog().getByRole("option", { name: "Raid" })).toBeDisabled();
+    expect(screen.getByRole("dialog")).toHaveTextContent("Mit einem „Speichern“ gehen höchstens 10 neue Auslöser. Speichere die Szene, dann geht der nächste.");
+    fireEvent.change(alertName(), { target: { value: "Ohne Auslöser" } });
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(dialog()).toBeNull());
+    expect(alertPosts()).toHaveLength(1);
+    expect(server.sceneRules).toHaveLength(0);
+  });
+
   it("legt Alert und Regel an, lässt beides bis zum Szenen-Speichern aus und nennt den Auslöser", async () => {
     await open();
     fireEvent.click(kind("alert"));
@@ -238,7 +265,12 @@ describe("Neu anlegen", () => {
   });
 
   it("zeigt den Fehler für einen belegten Namen am Feld und behält die Eingabe", async () => {
-    server.refuse = (call) => call.path === "/alerts" ? Response.json({ error: "alert_name_exists" }, { status: 409 }) : null;
+    let refused = false;
+    server.refuse = (call) => {
+      if (call.path !== "/alerts" || refused) return null;
+      refused = true;
+      return Response.json({ error: "alert_name_exists" }, { status: 409 });
+    };
     await open();
     fireEvent.click(kind("alert"));
     fireEvent.change(alertName(), { target: { value: "Geburtstag" } });
@@ -248,6 +280,32 @@ describe("Neu anlegen", () => {
     expect(alertName()).toHaveValue("Geburtstag");
     expect(alertName()).toHaveAttribute("aria-invalid", "true");
     expect(dialog()).not.toBeNull();
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    expect(alertPosts()).toHaveLength(2);
+    await waitFor(() => expect(dialog()).toBeNull());
+  });
+
+  it("sperrt Neu anlegen und das offene Formular, solange eine Widget-Kopie läuft", async () => {
+    server.widgets = [widget(elsewhere, { id: 8, record_id: "copy-one", kind: "text_image", name: "Banner eins" }),
+      widget(elsewhere, { id: 9, record_id: "copy-two", kind: "text_image", name: "Banner zwei" })];
+    await open();
+    const release = holdWrites();
+    fireEvent.click(inDialog().getByRole("button", { name: "Banner eins als Kopie hinzufügen" }));
+    await waitFor(() => expect(inDialog().getByRole("button", { name: "Kopie wird angelegt …" })).toBeInTheDocument());
+    expect(kind("alert")).toHaveAttribute("aria-disabled", "true");
+    for (const button of document.querySelectorAll<HTMLButtonElement>("dialog [data-add-kind]")) {
+      expect(button).toHaveAttribute("aria-disabled", "true");
+    }
+    await release();
+
+    fireEvent.click(kind("alert"));
+    const secondRelease = holdWrites();
+    fireEvent.click(inDialog().getByRole("button", { name: "Banner zwei als Kopie hinzufügen" }));
+    await waitFor(() => expect(alertName()).toBeDisabled());
+    expect(alertTrigger()).toBeDisabled();
+    expect(inDialog().getByRole("button", { name: "Zurück" })).toBeDisabled();
+    expect(inDialog().getByRole("button", { name: "Anlegen" })).toBeDisabled();
+    await secondRelease();
   });
 
   it("legt auch mit Doppelklick nur einen Alert an", async () => {
@@ -334,6 +392,7 @@ describe("Neu anlegen", () => {
     fireEvent.click(kind("text_image"));
     expect(kind("text_image")).toHaveTextContent("Wird angelegt …");
     for (const item of screen.getByRole("dialog").querySelectorAll("[data-item]")) expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(inDialog().getByRole("button", { name: "Wortliste als Kopie hinzufügen" })).toHaveAttribute("aria-disabled", "true");
     expect(search()).toHaveAttribute("readonly");
     fireEvent.click(screen.getByRole("dialog").querySelector('[data-add-target="widget:3"]')!);
     fireEvent.keyDown(search(), { key: "Escape" });
@@ -428,6 +487,7 @@ describe("Keine Antwort", () => {
 describe("Angelegt, aber das Neuladen hängt", () => {
   afterEach(() => { vi.useRealTimers(); });
   const never = () => new Promise<Response>(() => undefined);
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   /** Ab dem Anlegen antwortet kein Abruf mehr. `answer` ersetzt die Antwort, angelegt ist es trotzdem. */
   function hangAfterCreate(answer?: (made: WidgetView) => Response): void {
     server.refuse = (call) => {
@@ -460,6 +520,60 @@ describe("Angelegt, aber das Neuladen hängt", () => {
     await create("web_page");
     expect(posts()).toHaveLength(2);
     expect(document.querySelectorAll('.scene-list-row[data-target-id^="widget:"]')).toHaveLength(2);
+  });
+
+  it("bricht den abgelaufenen Alert-Abruf ab und ignoriert seine späte Antwort", async () => {
+    const { client } = await open();
+    const fetcher = globalThis.fetch;
+    const signals: Array<AbortSignal | undefined> = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init: RequestInit = {}) => {
+      const path = String(input).replace("/api/c/1234", "");
+      if (path === "/alerts" && (init.method ?? "GET") === "GET") signals.push(init.signal ?? undefined);
+      return fetcher(input, init);
+    }));
+    let late!: (response: Response) => void;
+    const oldAlerts = server.alerts;
+    server.misread = (path) => path === "/alerts" ? new Promise<Response>((resolve) => { late = resolve; }) : null;
+    server.refuse = (call) => { if (call.path === "/alerts") throw new TypeError("offline"); return null; };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertName(), { target: { value: "Unklar" } });
+    fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(late).toBeTypeOf("function"));
+    await pass(3_100);
+    await waitFor(() => expect(problem()).toHaveTextContent("Ob der Alert angelegt wurde, ist unklar."));
+    const newer = alertWith(size, [], { id: 99, record_id: "from-another-tab", name: "Nebenan" });
+    client.setQueryData(keys.alerts("1234"), { alerts: [...oldAlerts, newer] });
+    await act(async () => { late(Response.json({ alerts: oldAlerts })); await Promise.resolve(); await Promise.resolve(); });
+    expect(signals.at(-1)?.aborted).toBe(true);
+    expect(client.getQueryData<{ alerts: WidgetView[] }>(keys.alerts("1234"))?.alerts).toContainEqual(newer);
+  });
+
+  it("bricht den abgelaufenen Widget-Abruf ab und ignoriert seine späte Antwort", async () => {
+    const { client } = await open();
+    const fetcher = globalThis.fetch;
+    const signals: Array<AbortSignal | undefined> = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init: RequestInit = {}) => {
+      const path = String(input).replace("/api/c/1234", "");
+      if (path === "/widgets" && (init.method ?? "GET") === "GET") signals.push(init.signal ?? undefined);
+      return fetcher(input, init);
+    }));
+    let late!: (response: Response) => void;
+    server.refuse = (call) => {
+      if (call.path !== "/widgets" || call.method !== "POST") return null;
+      server.misread = (path) => path === "/widgets" ? new Promise<Response>((resolve) => { late = resolve; }) : null;
+      throw new TypeError("offline");
+    };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(kind("text_image"));
+    await waitFor(() => expect(late).toBeTypeOf("function"));
+    await pass(3_100);
+    await waitFor(() => expect(problem()).toHaveTextContent("Ob das Widget angelegt wurde, ist unklar."));
+    const newer = widget([], { id: 99, record_id: "from-another-tab", name: "Nebenan" });
+    client.setQueryData(keys.widgets("1234"), [newer]);
+    await act(async () => { late(Response.json({ widgets: [] })); await Promise.resolve(); await Promise.resolve(); });
+    expect(signals.at(-1)?.aborted).toBe(true);
+    expect(client.getQueryData<WidgetView[]>(keys.widgets("1234"))).toEqual([newer]);
   });
 
   it("verliert es nicht durch einen alten Abruf, der erst danach antwortet", async () => {

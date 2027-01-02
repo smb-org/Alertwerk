@@ -323,11 +323,20 @@ test("Name vergeben bleibt am Feld und meldet den vorhandenen Alert", async ({ p
 
     await openNewAlertForm(page);
     await dialog(page).getByLabel("Name").fill(name);
+    let attempts = 0;
+    const countAttempt = (request: import("@playwright/test").Request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/alerts")) attempts += 1;
+    };
+    page.on("request", countAttempt);
     await dialog(page).getByRole("button", { name: "Anlegen" }).click();
     const form = dialog(page).locator("[data-scene-new-alert]");
     await expect(form.getByLabel("Name")).toHaveValue(name);
     await expect(form.getByLabel("Name")).toHaveAttribute("aria-invalid", "true");
     await expect(form.getByRole("alert")).toContainText("Ein Alert mit diesem Namen existiert bereits.");
+    await form.getByRole("button", { name: "Anlegen" }).click();
+    await expect.poll(() => attempts).toBe(2);
+    await expect(form.getByRole("alert")).toContainText("Ein Alert mit diesem Namen existiert bereits.");
+    page.off("request", countAttempt);
     await capture(page, "name-vergeben");
   } catch (error) {
     failed = true;
@@ -335,6 +344,74 @@ test("Name vergeben bleibt am Feld und meldet den vorhandenen Alert", async ({ p
   } finally {
     try { await removeCreated(page, before); }
     catch (error) {
+      if (failed) console.error("Aufräumen fehlgeschlagen.", error);
+      else { cleanupFailed = true; cleanupError = error; }
+    }
+  }
+  if (cleanupFailed) throw cleanupError;
+});
+
+test("Zehn ausstehende Auslöser sperren die Auswahl; einen Alert ohne Auslöser kann ich weiter anlegen", async ({ page }) => {
+  test.slow();
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openReal(page);
+  const before = await alertsOf(page);
+  let failed = false;
+  let cleanupFailed = false;
+  let cleanupError: unknown;
+  try {
+    const used = new Set<string>();
+    for (let index = 0; index < 10; index += 1) {
+      await openNewAlertForm(page);
+      const trigger = dialog(page).getByLabel("Ausgelöst durch");
+      const available = await trigger.locator("option").evaluateAll((options) => options
+        .filter((option) => {
+          const item = option as HTMLOptionElement;
+          return item.value !== "" && !item.disabled;
+        })
+        .map((option) => (option as HTMLOptionElement).value));
+      const eventType = available.find((value) => !used.has(value));
+      expect(eventType).toBeDefined();
+      used.add(eventType!);
+      const name = `Auslöser Grenze ${String(index + 1)}`;
+      await dialog(page).getByLabel("Name").fill(name);
+      await trigger.selectOption(eventType!);
+      await dialog(page).getByRole("button", { name: "Anlegen" }).click();
+      await expect(dialog(page)).toHaveCount(0);
+      if (index === 0) {
+        const created = (await alertsOf(page)).find((alert) => alert.name === name)!;
+        const row = alertRow(page, created.id);
+        await focusByTab(page, row);
+        await page.keyboard.press("Space");
+        await expect(row).toHaveAttribute("data-state", "off");
+      }
+    }
+
+    await openNewAlertForm(page);
+    const form = dialog(page).locator("[data-scene-new-alert]");
+    const trigger = form.getByLabel("Ausgelöst durch");
+    await expect(trigger).toHaveValue("");
+    await expect(trigger.locator("option").evaluateAll((options) => options
+      .filter((option) => (option as HTMLOptionElement).value !== "")
+      .every((option) => (option as HTMLOptionElement).disabled))).resolves.toBe(true);
+    await expect(form.getByRole("status")).toContainText("Mit einem „Speichern“ gehen höchstens 10 neue Auslöser.");
+    await form.getByLabel("Name").fill("Alert ohne elften Auslöser");
+    await form.getByRole("button", { name: "Anlegen" }).click();
+    await expect(dialog(page)).toHaveCount(0);
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      const back = dialog(page).getByRole("button", { name: "Zurück" });
+      if (await back.isVisible()) await back.click();
+      const discard = page.locator("[data-page-discard]");
+      if (await discard.isVisible()) {
+        await discard.click();
+        await expect(discard).toBeHidden();
+      }
+      await removeCreated(page, before);
+    } catch (error) {
       if (failed) console.error("Aufräumen fehlgeschlagen.", error);
       else { cleanupFailed = true; cleanupError = error; }
     }

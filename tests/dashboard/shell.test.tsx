@@ -193,6 +193,63 @@ describe("settings shell", () => {
     expect(document.body).not.toHaveAttribute("data-editor-open", "true");
   });
 
+  it("asks before leaving an unsaved scene through the rule-error link", async () => {
+    const savedAlert = { id: 41, record_id: "scene-alert", name: "Raid", revision: 1,
+      doc: { v: 2, volume: 0.8, sound_media_id: null, ai: { enabled: false, prompt: "" },
+        tts: { enabled: false, provider: "google", voice: "de-DE-Neural2-B", read_user_text: false },
+        duration: { mode: "fixed", min_ms: 4000, max_ms: 4000 }, layers: [],
+        frame: { w: 1920, h: 1080, x: 0, y: 0, sw: 100 } }, places: [{ overlay: "main", on: true, place: null }] };
+    const alerts = [savedAlert];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const path = new URL(String(input), "https://alertwerk.test").pathname;
+      if (path === "/api/channels") return Response.json({ user_id: "42", channels: [
+        { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }
+      ] });
+      if (path.endsWith("/alerts") && init.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { name: string; doc: typeof savedAlert.doc };
+        const created = { ...savedAlert, id: 42, record_id: "new-scene-alert", name: body.name, doc: body.doc, places: [] };
+        alerts.push(created);
+        return Response.json(created, { status: 201 });
+      }
+      if (path.endsWith("/alerts")) return Response.json({ alerts });
+      if (path.endsWith("/overlays/main/content")) return Response.json({ error: "rule_limit", kind: "rule",
+        record_id: "new-scene-rule" }, { status: 409 });
+      if (path.endsWith("/overlays")) return Response.json({ overlays: [{ key: "main", record_id: null, revision: null, name: "Gaming",
+        w: 1920, h: 1080, url: null, alerts: 1, widgets: 0, connected: 0, topfi: true }] });
+      if (path.endsWith("/widgets")) return Response.json({ widgets: [] });
+      if (path.endsWith("/media")) return Response.json({ media: [] });
+      if (path.endsWith("/config")) return Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: [], revision: 1 });
+      if (path.endsWith("/voices")) return Response.json({ voice: "de-DE-Neural2-B" });
+      if (path.endsWith("/links")) return Response.json({ links: {} });
+      if (path.endsWith("/rules/counts")) return Response.json({ counts: {} });
+      if (path.endsWith("/rules")) return Response.json({ rules: [] });
+      if (path.endsWith("/topfi/status")) return Response.json({ ready: false });
+      if (path.endsWith("/topfi")) return Response.json({ enabled: false, embed: {}, scene_place: { x: 64, y: 28, sw: 27 } });
+      if (path.endsWith("/status")) return Response.json({ configured: {}, unconfigured: [],
+        overlay_socket: { connected: false, count: 0 }, queue_size: 0 });
+      if (path.endsWith("/subscriptions")) return Response.json({ subscriptions: { ids: [] } });
+      return Response.json({});
+    }));
+    renderDashboard(<SettingsPage channelId="1234" />);
+
+    await openSceneWhenReady();
+    fireEvent.click(document.querySelector<HTMLButtonElement>("[data-scene-add]")!);
+    fireEvent.click(screen.getByRole("button", { name: /Alert\s+Mit Vorlage und Auslöser/u }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Geburtstag" } });
+    fireEvent.change(screen.getByLabelText("Ausgelöst durch"), { target: { value: "channel.raid" } });
+    fireEvent.click(screen.getByRole("button", { name: "Anlegen" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Speichern" }));
+    const goRules = await screen.findByRole("button", { name: "Zu „Regeln“" });
+    fireEvent.click(goRules);
+
+    expect(leaveQuestion()).toBe("Gaming hat ungespeicherte Änderungen");
+    await answerLeave("Abbrechen");
+    expect(viewLink("Szenen")).toHaveAttribute("aria-current", "page");
+    expect(viewLink("Regeln")).not.toHaveAttribute("aria-current");
+    expect(document.querySelector(".scene-frame-name.is-selected")).toHaveTextContent("Geburtstag");
+  });
+
   it("stops editor preview playback when leaving the Alerts tab", async () => {
     stubSettingsApiWithAlert();
     renderDashboard(<SettingsPage channelId="1234" />);

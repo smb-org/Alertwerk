@@ -172,7 +172,7 @@ export function SceneAddDialog({ sceneName, start, stock, pending, copyPending, 
         </section>
         <section className="scene-add-new" aria-labelledby={newId} hidden={isNarrow && tab !== "new"}>
           {alertFormOpen
-            ? <SceneNewAlertForm pending={pending === "alert"} problem={problem} rules={rules} pendingRules={pendingRules} onBack={() => {
+            ? <SceneNewAlertForm pending={pending === "alert"} locked={isLocked} problem={problem} rules={rules} pendingRules={pendingRules} onBack={() => {
               restoreAlertFocus.current = true;
               setAlertFormOpen(false);
             }} onCreate={onCreateAlert} />
@@ -180,14 +180,14 @@ export function SceneAddDialog({ sceneName, start, stock, pending, copyPending, 
               <h3 id={newId}>Neu anlegen</h3>
               <div className="scene-add-scroll more-below"><div className="scene-add-list" onScroll={(event) => markMore(event.currentTarget)}>
                 {view.kinds.length === 0 ? <p className="scene-add-none">Nichts gefunden.</p> : <>
-                  {view.kinds.filter(({ kind }) => kind === "alert").map((entry) => <Kind key={entry.kind} entry={entry} pending={pending}
+                  {view.kinds.filter(({ kind }) => kind === "alert").map((entry) => <Kind key={entry.kind} entry={entry} pending={pending} isLocked={isLocked}
                     itemRef={alertItem} onPick={onPick} onCreate={(kind) => {
                       if (kind === "alert") setAlertFormOpen(true);
                       else onCreate(kind);
                     }} />)}
                   {view.kinds.some(({ kind }) => kind !== "alert") && <div role="group" aria-label="Widgets neu anlegen">
                     <p className="scene-add-group" aria-hidden="true">Widgets</p>
-                    {view.kinds.filter(({ kind }) => kind !== "alert").map((entry) => <Kind key={entry.kind} entry={entry} pending={pending}
+                    {view.kinds.filter(({ kind }) => kind !== "alert").map((entry) => <Kind key={entry.kind} entry={entry} pending={pending} isLocked={isLocked}
                       onPick={onPick} onCreate={(kind) => { if (kind !== "alert") onCreate(kind); }} />)}
                   </div>}
                 </>}
@@ -225,12 +225,12 @@ function Entry({ entry, isLocked, copyPending, onPick, onCopy }: { entry: AddEnt
 }
 
 /** Eine Art unter „Neu anlegen“. Ein Doppelklick legt eines an. */
-function Kind({ entry: { kind, name, detail, blocked, existing }, pending, itemRef, onPick, onCreate }: {
-  entry: AddKind; pending: NewKind | null; itemRef?: { current: HTMLButtonElement | null };
+function Kind({ entry: { kind, name, detail, blocked, existing }, pending, isLocked, itemRef, onPick, onCreate }: {
+  entry: AddKind; pending: NewKind | null; isLocked: boolean; itemRef?: { current: HTMLButtonElement | null };
   onPick: (entry: AddEntry) => void; onCreate: (kind: NewKind) => void;
 }) {
   const shown = pending === kind ? CREATING_TEXT : blocked ?? detail;
-  const isOff = pending !== null || blocked !== null;
+  const isOff = isLocked || blocked !== null;
   return <button ref={itemRef} type="button" className="scene-add-item" data-item data-add-kind={kind} aria-disabled={isOff || undefined}
     {...onceClicked(() => { if (isOff) return; if (existing) onPick(existing); else onCreate(kind); })}>
     {kind === "alert" ? <span className="ev-icon"><Icon name="alerts" size={18} /></span>
