@@ -94,6 +94,13 @@ describe("Fenster", () => {
     }
   });
 
+  it("stellt „Als Kopie“ neben einem fremden Widget bereit, aber nicht für Hot Words", async () => {
+    server.widgets = [...server.widgets, widget(elsewhere, { id: 8, record_id: "copy-banner", kind: "text_image", name: "Gleich geht’s los" })];
+    await open();
+    expect(inDialog().getByRole("button", { name: "Gleich geht’s los als Kopie hinzufügen" })).toBeInTheDocument();
+    expect(inDialog().queryByRole("button", { name: "Wortliste als Kopie hinzufügen" })).not.toBeInTheDocument();
+  });
+
   it("öffnet das Alert-Formular und gibt den Fokus beim Zurückgehen an den Alert", async () => {
     await open();
     const alert = inDialog().getByRole("button", { name: /Alert\s+Mit Vorlage und Auslöser/u });

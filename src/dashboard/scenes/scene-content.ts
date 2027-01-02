@@ -74,6 +74,25 @@ export const beginContent = (widget: WidgetView): ContentDraft | null => widgetF
   kind: widget.kind, base: baseOf(widget), inputs: readInputs(widget.kind, widget), typed: noTypedWords, contested: [], refused: {}
 };
 
+/** Die Prüfung nutzt den gespeicherten Inhaltsstand, auf dem die aktuellen Eingaben beruhen. */
+export function copyExpectations(widget: WidgetView, content: ContentDraft | null): {
+  expected_content_print: string;
+  expected_address_revision: number | null;
+} {
+  return content ? { expected_content_print: content.base.print, expected_address_revision: content.base.address_revision }
+    : { expected_content_print: widget.content_print, expected_address_revision: widget.address_revision };
+}
+
+/** Beginnt am gespeicherten Stand der Kopie und übernimmt nur die hier geänderten Felder des Originals. */
+export function contentForCopy(source: ContentDraft | undefined, copy: WidgetView): ContentDraft | null {
+  const result = beginContent(copy);
+  if (!result || !source || source.kind !== copy.kind) return result;
+  const fields = changedFields(source);
+  if (fields.length === 0) return result;
+  const inputs = Object.assign({}, ...fields.map((field) => inputsAt(source.kind, source.inputs, field)));
+  return editContent(result, { inputs });
+}
+
 export const editContent = (content: ContentDraft, { inputs = {}, typed = {} }: ContentPatch): ContentDraft => ({ ...content,
   inputs: { ...content.inputs, ...inputs }, typed: { ...content.typed, ...typed }, refused: withoutProblemsAt(content.refused, inputs) });
 

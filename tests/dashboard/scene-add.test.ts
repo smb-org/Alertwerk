@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { EditorAlert } from "../../src/dashboard/editor/preview";
 import { ApiError } from "../../src/dashboard/data/api";
-import { addBlockedReason, addStock, addView, createProblem, type AddStock } from "../../src/dashboard/scenes/scene-add";
+import { addBlockedReason, addStock, addView, copyProblem, createProblem, type AddStock } from "../../src/dashboard/scenes/scene-add";
+import { uniqueWidgetCopyName } from "../../src/composition-editor-utils";
 import { placeAddWindow } from "../../src/dashboard/scenes/scene-add-place";
 import type { OverlayInfo } from "../../src/shared/overlays";
 import { WIDGET_LIMIT, WIDGET_PLACE_LIMIT, type WidgetView } from "../../src/shared/widgets";
@@ -52,6 +53,46 @@ describe("Bestand", () => {
 
   it("kommt ohne die Liste der Szenen aus", () => {
     expect(entry("Topfi", stock({ scenes: undefined })).detail).toBe("liegt in einer anderen Szene · zieht hierher um");
+  });
+
+  it("bietet eine Kopie nur für bekannte Widgets an, die schon anderswo liegen", () => {
+    const from = stock({ widgets: [widget(1, "Textbild", ["irl"]), widget(2, "Wortliste", ["irl"], "hot_words"),
+      widget(3, "Veraltet", ["irl"], "later"), widget(4, "Nirgends", []), widget(5, "Hier", ["main"])] });
+    expect(entry("Textbild", from)).toMatchObject({ canCopy: true, copyBlocked: null });
+    for (const name of ["Wortliste", "Veraltet", "Nirgends"]) {
+      expect(entry(name, from)).toMatchObject({ canCopy: false, copyBlocked: null });
+    }
+    expect(from.entries.some(({ name }) => name === "Hier")).toBe(false);
+  });
+
+  it("nennt beim Kopieren die Kanal- und Artgrenze", () => {
+    const manyPages = Array.from({ length: 10 }, (_, index) => widget(index + 10, `Seite ${String(index)}`, ["irl"], "web_page"));
+    const fullKind = stock({ widgets: [widget(1, "Kopie", ["irl"], "web_page"), ...manyPages] });
+    expect(entry("Kopie", fullKind)).toMatchObject({ canCopy: true, copyBlocked: "Mehr als 10 Widgets „Fremde Seite“ gehen nicht." });
+    const fullChannel = stock({ widgets: [widget(1, "Banner", ["irl"]), ...Array.from({ length: WIDGET_LIMIT - 1 }, (_, index) =>
+      widget(index + 10, `Widget ${String(index)}`, [], "web_page"))] });
+    expect(entry("Banner", fullChannel)).toMatchObject({ canCopy: true, copyBlocked: `Mehr als ${String(WIDGET_LIMIT)} Widgets gehen nicht.` });
+  });
+});
+
+describe("Name der Kopie", () => {
+  it("hängt einen freien Namen an und kürzt ihn an der Widgetgrenze", () => {
+    expect(uniqueWidgetCopyName("Gleich geht’s los", ["Gleich geht’s los"])).toBe("Gleich geht’s los (Kopie)");
+    expect(uniqueWidgetCopyName("Gleich geht’s los", ["Gleich geht’s los", "Gleich geht’s los (Kopie)"]))
+      .toBe("Gleich geht’s los (Kopie 2)");
+    expect(uniqueWidgetCopyName("Gleich geht’s los (Kopie)", [])).toBe("Gleich geht’s los (Kopie) (Kopie)");
+    expect(uniqueWidgetCopyName("a".repeat(40), [])).toBe(`${"a".repeat(32)} (Kopie)`);
+  });
+});
+
+describe("Fehler beim Kopieren", () => {
+  it("nennt den Konflikt und ein nicht mehr vorhandenes Original, ohne Eingaben preiszugeben", () => {
+    expect(copyProblem(new ApiError(409, "revision_conflict"), true).text).toContain("Prüfe den Konflikt");
+    expect(copyProblem(new ApiError(400, "validation_failed", {
+      fields: [{ field: "copy_of", code: "not_found" }], address: "https://secret.example/private"
+    }), true).text).toContain("Das Original gibt es nicht mehr");
+    expect(copyProblem(new ApiError(500, "internal", { address: "https://secret.example/private" }), true).text)
+      .not.toContain("secret.example");
   });
 });
 

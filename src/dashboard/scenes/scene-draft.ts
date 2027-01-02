@@ -10,7 +10,7 @@ import { clampWidgetPlace } from "../widgets/widget-data";
 import { showBlockedText } from "../widgets/widget-texts";
 import type { Problems, TypedWords } from "../widgets/widget-values";
 import { beginContent, contentObstacle, contentProblems, contentRequest, contestedFields, editContent, isContentBlank, isContentChanged, syncContent,
-  takenFields, withContent, withRefused, type ContentDraft, type ContentInputs, type ContentPatch } from "./scene-content";
+  contentForCopy, takenFields, withContent, withRefused, type ContentDraft, type ContentInputs, type ContentPatch } from "./scene-content";
 import { clampSceneTopfi, type TopfiFrame } from "./scene-geometry";
 import { alertInScene, MAIN_SCENE, sceneOfTopfi, widgetInScene } from "./scene-places";
 import { activePendingSceneRules, syncPendingSceneRules, type PendingSceneRule, type SavedSceneRule } from "./scene-new-alert";
@@ -37,7 +37,7 @@ interface AlertDraft extends ElementDraft { on?: boolean }
  * Hinzugefügt und ohne `shown`: Der Server blendet es ein, wenn es geht. `content` gilt in allen Szenen; solange das Widget
  * entfernt ist, ruht er samt Fehlern und offenen Fragen und wird erst mit dem Zurückholen wieder abgeglichen.
  */
-export interface WidgetDraft extends ElementDraft { shown?: boolean; content?: ContentDraft }
+export interface WidgetDraft extends ElementDraft { shown?: boolean; content?: ContentDraft; copied?: true }
 type AnyDraft = AlertDraft & WidgetDraft;
 /** `placed`: Topfi zieht hierher, `from` ist die Szene, in der er dabei zu sehen war. */
 export interface TopfiDraft extends PlaceDraft { placed?: true; from?: string }
@@ -80,7 +80,7 @@ export type NamedItem = ItemRef & { name: string };
 export interface HeldElement { scene: string; element: ElementRef; start: WidgetPlace; wasPlaced: boolean }
 
 /** Was sich an einer Zeile der Liste beim Speichern ändert. */
-export type RowChange = "switched_on" | "switched_off" | "added" | "taken_out" | "taken_out_elsewhere" | "moved" | "moved_here" | "content";
+export type RowChange = "switched_on" | "switched_off" | "added" | "copy" | "taken_out" | "taken_out_elsewhere" | "moved" | "moved_here" | "content";
 
 export const FIELDS = ["x", "y", "sw"] as const;
 const listOf = { alert: "alerts", widget: "widgets" } as const;
@@ -449,6 +449,41 @@ export const setAlertPlaced = (draft: SceneDraft, saved: SceneData, recordId: st
 export const setWidgetPlaced = (draft: SceneDraft, saved: SceneData, recordId: string, placed: boolean): SceneDraft =>
   setPlaced(draft, saved, { kind: "widget", record_id: recordId }, placed);
 
+/** Legt eine Kopie mit dem neuesten Platz und Schalter hier ab und übernimmt die Eingaben dieses Tabs. */
+export function replaceWidgetWithCopy(draft: SceneDraft, saved: SceneData, sourceRecordId: string, copy: WidgetView): SceneDraft {
+  const source = saved.widgets?.find(({ record_id }) => record_id === sourceRecordId);
+  const sourceDraft = draft.widgets[sourceRecordId];
+  if (!source || sourceDraft?.placed === false || draft.widgets[copy.record_id]) return draft;
+  const effective = applyDraft(draft, saved).widgets?.find(({ record_id }) => record_id === sourceRecordId);
+  if (!effective) return draft;
+  const sourceState = widgetInScene(effective, draft.scene);
+  if (!sourceState.place) return draft;
+
+  const existing = sourceDraft ?? { id: source.id, record_id: source.record_id, name: source.name };
+  const removed: WidgetDraft = { id: source.id, record_id: source.record_id, name: existing.name, placed: false };
+  const copyBase: WidgetDraft = { id: copy.id, record_id: copy.record_id, name: copy.name, placed: true,
+    shown: sourceState.shown, copied: true };
+  const positioned = withPlace(copyBase, DEFAULT_WIDGET_PLACE, sourceState.place);
+  const content = contentForCopy(sourceDraft?.content, copy);
+  if (content && isContentChanged(content)) positioned.content = content;
+  const next: SceneDraft = { ...draft, widgets: { ...draft.widgets, [sourceRecordId]: removed, [copy.record_id]: positioned } };
+  return pruneDraft(next, { ...saved, widgets: saved.widgets?.some(({ record_id }) => record_id === copy.record_id)
+    ? saved.widgets : [...(saved.widgets ?? []), copy] });
+}
+
+/** Legt eine Kopie am Standardplatz mit Auto-Auge ab und übernimmt die ungespeicherten Eingaben des Originals. */
+export function addWidgetCopy(draft: SceneDraft, saved: SceneData, sourceRecordId: string, copy: WidgetView): SceneDraft {
+  if (draft.widgets[copy.record_id]) return draft;
+  const withCopy = { ...saved, widgets: saved.widgets?.some(({ record_id }) => record_id === copy.record_id)
+    ? saved.widgets : [...(saved.widgets ?? []), copy] };
+  const placed = setWidgetPlaced(draft, withCopy, copy.record_id, true);
+  const entry = placed.widgets[copy.record_id];
+  if (!entry) return placed;
+  const content = contentForCopy(draft.widgets[sourceRecordId]?.content, copy);
+  return { ...placed, widgets: { ...placed.widgets, [copy.record_id]: { ...entry, copied: true,
+    ...(content && isContentChanged(content) ? { content } : {}) } } };
+}
+
 /** Hält fest, wovon eine Geste ausgeht; `null`, wenn es das Element nicht gibt oder sein Platz nicht geladen ist. */
 export function holdElement(scene: string, saved: SceneData, element: ElementRef): HeldElement | null {
   if (element.kind === "topfi") {
@@ -575,6 +610,7 @@ function sentItem<T extends ElementDraft & { content?: ContentDraft }>(entry: T)
   const rest: Omit<T, "name" | "content"> & { name?: string; content?: unknown } = { ...entry };
   delete rest.name;
   delete rest.content;
+  if ("copied" in rest) delete (rest as typeof rest & { copied?: true }).copied;
   return content ? { ...rest, ...contentRequest(content) } : rest;
 }
 
@@ -592,7 +628,7 @@ export function rowChanges(draft: SceneDraft, saved: SceneData, target: ElementR
   if (entry.placed === false) return ["taken_out"];
   const content = entry.content && isContentChanged(entry.content) ? ["content" as const] : [];
   // Platz und Auge eines Hinzugefügten gehören zum Hinzufügen.
-  if (entry.placed) return ["added", ...content];
+  if (entry.placed) return [entry.copied ? "copy" : "added", ...content];
   if (isTakenOutElsewhere(draft, saved, target)) return ["taken_out_elsewhere"];
   const eye = entry.on ?? entry.shown;
   return [...(hasPlace(entry) ? ["moved" as const] : []), ...content,

@@ -61,7 +61,7 @@ export interface UseWriteOptions<TVariables, TData> {
    * Wie viele Millisekunden der Schreibvorgang nach seiner Antwort höchstens auf das Nachladen wartet; es läuft danach im
    * Hintergrund weiter, und `onSaved` kommt schon davor. Ohne Angabe endet er erst mit dem Nachladen.
    */
-  reloadWithin?: (data: TData) => number;
+  reloadWithin?: (data: TData, variables: TVariables) => number;
   onError?: (error: unknown, variables: TVariables) => void;
   /** Eigener Satz statt des üblichen Fehlertexts; der Konfliktdialog bleibt. `null`: der übliche. */
   errorText?: (error: unknown, variables: TVariables) => string | null;
@@ -88,7 +88,7 @@ export function useWrite<TVariables, TData>({ channelId, resource, queue = false
         onSaved?.(data, variables);
         const reload = Promise.all([invalidateResource(queryClient, channelId, resource, variables),
           invalidateWriteDependents(queryClient, channelId, resource)]);
-        const limit = reloadWithin(data);
+        const limit = reloadWithin(data, variables);
         if (limit > 0) await Promise.race([reload, new Promise((done) => { setTimeout(done, limit); })]);
         return;
       }

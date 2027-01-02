@@ -329,7 +329,8 @@ describe("Sperre, Entfernt und unbekannt", () => {
     renderDashboard(<SceneContent channelId="1234" widget={widget([inMain], { kind: "etwas_neues" })} saved={undefined} sceneKey="main" scenes={[]}
       media={[]} content={null} conflict={undefined} isLocked={false} isOnStage isSingle={false}
       panel={{ open: new Set(), setOpen: vi.fn(), picked: { index: 0, turn: 0, pick: vi.fn() } }}
-      onEdit={vi.fn()} onKeep={vi.fn()} onTake={vi.fn()} onOpenWidget={onOpenWidget} />);
+      onEdit={vi.fn()} onKeep={vi.fn()} onTake={vi.fn()} onOpenWidget={onOpenWidget} canCopy={false} copyBlocked={null}
+      copyPending={false} onCopy={vi.fn()} />);
     expect(content()).toHaveTextContent("Diese Art lässt sich hier nicht einstellen.");
     expect(content().querySelector("fieldset")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Unter „Widgets“ einstellen" }));

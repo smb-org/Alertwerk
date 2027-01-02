@@ -181,6 +181,8 @@ describe("Neu anlegen", () => {
     await waitFor(() => expect(dialog()).toBeNull());
     const made = server.alerts.at(-1)!;
     expect(row(String(made.id))!.querySelector("[data-event-kind]")).not.toBeNull();
+    expect(document.querySelector(`[data-scene-id="${String(made.id)}"][data-event-kind="raid"]`)).not.toBeNull();
+    expect(document.querySelector(`[data-scene-label="${String(made.id)}"] [data-event-kind="raid"]`)).not.toBeNull();
     const values = document.querySelector("[data-scene-values]")!;
     expect(values).toHaveTextContent("Alert · Raid");
     expect(values).toHaveTextContent("Ausgelöst durch Raid, sobald gespeichert ist.");

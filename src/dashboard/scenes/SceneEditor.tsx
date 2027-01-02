@@ -7,7 +7,7 @@ import { useConnectionStatus } from "../sections/connection-data";
 import { toast } from "../shell/toast";
 import { widgetGoneText } from "../widgets/widget-texts";
 import "../styles/scene.css";
-import { addBlockedReason, addStock, type AddEntry } from "./scene-add";
+import { addBlockedReason, addStock, widgetCopyBlockedReason, type AddEntry } from "./scene-add";
 import { autoChangeText, autoStates } from "./scene-auto-shown";
 import { connectionOf, isStatusUnknown } from "./scene-connection";
 import { focusContent, focusRow, focusRowAction, focusSelection, focusSettings, focusSettingsAction, goToSettings, scrollToStage } from "./scene-focus";
@@ -16,8 +16,9 @@ import { alertInScene, MAIN_SCENE, neighbourOf, widgetInScene } from "./scene-pl
 import { newlyNowhere, sceneRows } from "./scene-rows";
 import { extendSelection, selectionText, toggleAlert, type SceneSelection } from "./scene-selection";
 import { addedText, CREATE_ALERT_UNCLEAR_AWAY_TEXT, CREATE_UNCLEAR_AWAY_TEXT, createdAlertElsewhereText, createdAlertLockedText,
-  createdAlertText, createdElsewhereText, createdLockedText, createdText, doneText, inSceneText, playingText, playLoadingText, sceneContentText,
-  takenContentText } from "./scene-texts";
+  createdAlertText, createdElsewhereText, createdLockedText, createdText, COPY_CONFLICT_BLOCKED_TEXT, COPY_CREATED_ELSEWHERE_TEXT,
+  COPY_CREATED_TEXT, COPY_INPUT_BLOCKED_TEXT, COPY_GONE_TEXT, doneText, inSceneText, playingText, playLoadingText, sceneContentText,
+  COPY_REMOVED_BLOCKED_TEXT, takenContentText } from "./scene-texts";
 import { SceneAddButton } from "./SceneAddButton";
 import { SceneAddDialog, type AddStart } from "./SceneAddDialog";
 import { SceneStatus, SceneTools } from "./SceneBars";
@@ -444,7 +445,63 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
   const chosenWidget = here.length === 1 ? widgets.find((widget) => widgetTarget(widget) === selectedId) : undefined;
   const panel = useContentPanel(chosenWidget?.record_id ?? null);
   const chosenContent = chosenWidget && edits.contentOf(chosenWidget.record_id);
+  function copyBlockFor(widget: WidgetView, requireHere = true): string | null {
+    const target = widgetTarget(widget);
+    const content = edits.contentOf(widget.record_id);
+    if (edits.draft.widgets[widget.record_id]?.placed === false) return COPY_REMOVED_BLOCKED_TEXT;
+    if (conflicts.some((conflict) => conflict.kind === "content" && conflict.record_id === widget.record_id)) return COPY_CONFLICT_BLOCKED_TEXT;
+    if (content?.held) return content.held;
+    if (content && (content.contested.length > 0 || Object.keys(content.problems).length > 0 ||
+        Object.values(content.typed).some((value) => value.trim() !== ""))) return COPY_INPUT_BLOCKED_TEXT;
+    if (requireHere && widgetInScene(widget, sceneKey).place === null) return "Das Widget liegt nicht mehr in dieser Szene.";
+    return widgetCopyBlockedReason(widget, allWidgets, addBlockedReason(edits)(target));
+  }
+  const canCopyHere = chosenWidget !== undefined && (chosenWidget.kind === "text_image" || chosenWidget.kind === "web_page") &&
+    chosenWidget.places.some(({ overlay }) => overlay !== sceneKey);
+  const chosenCopyBlock = chosenWidget ? copyBlockFor(chosenWidget) : null;
   const drawnWidgets = useDrawnWidgets(widgets, chosenWidget, chosenContent?.inputs, panel.picked.index);
+
+  async function createCopy(source: WidgetView, where: "here" | "add"): Promise<void> {
+    const expected = edits.copyExpectations(source.record_id);
+    if (!expected) { toast(COPY_GONE_TEXT, "error"); return; }
+    edits.setCopyPending(true);
+    let result: Awaited<ReturnType<typeof creator.copy>>;
+    try { result = await creator.copy(source, expected, where === "here"); }
+    finally { edits.setCopyPending(false); }
+    if (!result) return;
+    if ("problem" in result) {
+      toast(result.isLeft && result.problem.isUnclear ? "Ob die Kopie angelegt wurde, ist unklar. Sieh unter „Widgets“ nach."
+        : result.problem.text, "error");
+      return;
+    }
+    if (!("widget" in result)) {
+      const text = COPY_CREATED_ELSEWHERE_TEXT(result.createdName);
+      if (result.id !== undefined) edits.tellInLibrary(result.id, text);
+      else toast(text, "hint");
+      return;
+    }
+    const { widget, isLeft } = result;
+    if (isLeft) { toast(COPY_CREATED_ELSEWHERE_TEXT(widget.name), "hint"); return; }
+    if (where === "here" && !result.source) {
+      edits.tellInLibrary(widget.id, COPY_CREATED_ELSEWHERE_TEXT(widget.name));
+      return;
+    }
+    const accepted = where === "here" ? edits.putWidgetCopy(source.record_id, widget) : edits.putCopiedWidget(source.record_id, widget);
+    if (!accepted) {
+      if (where === "add") closeAdd();
+      edits.tellInLibrary(widget.id, COPY_CREATED_ELSEWHERE_TEXT(widget.name));
+      return;
+    }
+    if (where === "add") closeAdd();
+    setListQuery("");
+    if (!columns.open.list) reveal("list");
+    if (!columns.open.settings) reveal("settings");
+    if (widget.kind === "text_image") panel.setOpen("setup", true);
+    const target = widgetTarget(widget);
+    if (where === "here") select(target);
+    setComing({ target, isNew: true });
+    toast(COPY_CREATED_TEXT(widget.name, source.name), "hint");
+  }
 
   /** Ein Doppelklick auf der Bühne. */
   function editWidget(target: SceneTarget): void {
@@ -461,9 +518,12 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
 
   const widgetContent = chosenWidget && <SceneContent key={`${chosenWidget.record_id} ${String(edits.discards)}`} channelId={channelId} widget={chosenWidget}
     saved={saved.widgets?.find(({ record_id }) => record_id === chosenWidget.record_id)} sceneKey={sceneKey} scenes={scenes} media={media}
-    content={chosenContent ?? null} isLocked={edits.isLocked} isOnStage={stageTargets.has(widgetTarget(chosenWidget))} isSingle={columns.count === 1}
+    content={chosenContent ?? null} isLocked={edits.isLocked || creator.copyPending !== null}
+    isOnStage={stageTargets.has(widgetTarget(chosenWidget))} isSingle={columns.count === 1}
     conflict={conflicts.find((conflict): conflict is ContentConflict => conflict.kind === "content" && conflict.record_id === chosenWidget.record_id)}
-    panel={panel} onEdit={(patch) => edits.editContent(chosenWidget.record_id, patch)} onOpenWidget={onOpenWidget}
+    panel={panel} canCopy={canCopyHere} copyBlocked={chosenCopyBlock} copyPending={creator.copyPending !== null}
+    onCopy={() => { void createCopy(chosenWidget, "here"); }}
+    onEdit={(patch) => edits.editContent(chosenWidget.record_id, patch)} onOpenWidget={onOpenWidget}
     onKeep={() => decideContent(edits.keepMine)} onTake={() => decideContent(edits.takeTheirs)} />;
 
   const chosenName = here.length > 1 ? selectionText(here.length) : selectedId === "topfi" ? "Topfi"
@@ -508,10 +568,16 @@ function OpenScene({ channelId, role, info, active, request, requestLoading, sce
         content={sceneContentText({ widgets: widgets.length, alerts: alerts.length, hasTopfi })}
         isOwner={role === "owner" || role === "admin"} isHidden={here.length > 0} edits={edits} onOpenList={onOpenList} />} />
     {adding && active && <SceneAddDialog key={adding.start?.target} sceneName={name} start={adding.start} anchor={addButton} onPick={pickAdded} onClose={closeAdd}
-      pending={alertCreator.pending ? "alert" : creator.pending} problem={alertCreator.problem ?? creator.problem}
+      pending={alertCreator.pending ? "alert" : creator.pending} copyPending={creator.copyPending}
+      problem={alertCreator.problem ?? creator.problem ?? creator.copyProblem}
       rules={edits.saved.rules} pendingRules={Object.values(edits.draft.pendingRules)}
+      onCopy={(entry) => {
+        const source = entry.recordId ? allWidgets.find(({ record_id }) => record_id === entry.recordId) : undefined;
+        if (source) void createCopy(source, "add");
+        else toast(COPY_GONE_TEXT, "error");
+      }}
       onCreate={(kind) => { void createNew(kind); }} onCreateAlert={(input) => { void createNewAlert(input); }}
       stock={addStock({ sceneKey, scenes, alerts: allAlerts, widgets: allWidgets, topfiScene,
-        blockedReason: addBlockedReason(edits) })} />}
+        blockedReason: addBlockedReason(edits), copyBlockedReason: (widget) => copyBlockFor(widget, false) })} />}
   </div>;
 }

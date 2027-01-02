@@ -69,6 +69,7 @@ export function cropElsewhereText(further: readonly string[], scenes: Parameters
 
 const rowChangeTexts: Record<RowChange, string> = {
   added: "kommt dazu",
+  copy: "neue Kopie",
   taken_out: "wird entfernt",
   taken_out_elsewhere: "nebenan entfernt",
   switched_on: "wird eingeschaltet",
@@ -324,6 +325,17 @@ export const ONCE_FETCH_TEXT = "Nur einmal, holt das vorhandene dazu";
 export const ONCE_HERE_TEXT = "Nur einmal, liegt schon hier";
 export const CREATING_TEXT = "Wird angelegt …";
 export const CREATE_UNCLEAR_TEXT = "Ob das Widget angelegt wurde, ist unklar. Steht es unter „Vorhandenes“, hole es von dort dazu.";
+export const COPY_UNCLEAR_TEXT = "Ob die Kopie angelegt wurde, ist unklar. Prüfe „Vorhandenes“, bevor du es erneut versuchst.";
+export const COPY_REVISION_TEXT = "Das Original hat sich geändert. Die Widgets wurden neu geladen. Prüfe den Konflikt und starte die Kopie erneut.";
+export const COPY_GONE_TEXT = "Das Original gibt es nicht mehr. Die Widgets wurden neu geladen.";
+export const COPY_EXISTS_TEXT = "Eine Kopie mit diesem Namen gibt es schon. Suche sie unter „Vorhandenes“.";
+export const COPY_CREATED_TEXT = (copy: string, source: string): string =>
+  `Kopie „${copy}“ angelegt. „${source}“ bleibt, wie es ist. In der Szene gilt sie erst mit „Speichern“.`;
+export const COPY_CREATED_ELSEWHERE_TEXT = (copy: string): string =>
+  `„${copy}“ ist angelegt und steht unter „Widgets“. In die Szene kam sie nicht.`;
+export const COPY_CONFLICT_BLOCKED_TEXT = "Entscheide erst den Konflikt am Inhalt, bevor du kopierst.";
+export const COPY_INPUT_BLOCKED_TEXT = "Prüfe den Inhalt, bevor du kopierst.";
+export const COPY_REMOVED_BLOCKED_TEXT = "Das Widget ist in dieser Szene zum Entfernen vorgemerkt.";
 /** Dasselbe, wenn das Fenster nicht mehr offen ist. */
 export const CREATE_UNCLEAR_AWAY_TEXT = "Ob das Widget angelegt wurde, ist unklar. Sieh unter „Widgets“ nach.";
 export const createdText = (name: string): string => `„${name}“ angelegt. In der Szene gilt es erst mit „Speichern“.`;

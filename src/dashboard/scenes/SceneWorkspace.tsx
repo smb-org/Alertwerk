@@ -176,7 +176,8 @@ export function SceneWorkspace({ sceneKey, sceneName, connection, inScene, colum
     </div>
     {notice}
     <div className="scene-stage-wrap" data-tall={sceneSize.h > sceneSize.w ? "" : undefined}>
-      <SceneStage {...shared} {...(isPlaying ? noneChosen : { selection })} mainSize={mainSize} active={active} picksSeveral={picksSeveral} hasTopfi={hasTopfi}
+      <SceneStage {...shared} {...(isPlaying ? noneChosen : { selection })} draft={edits.draft} isPeeking={edits.isPeeking}
+        mainSize={mainSize} active={active} picksSeveral={picksSeveral} hasTopfi={hasTopfi}
         media={media} background={background} onTargets={onTargets} stageTargets={stageTargets} positions={positions} hiddenPositions={hiddenPositions}
         topfiSubtitles={topfiSubtitles} topfiPreviewUrl={topfiPreviewUrl} dragPreview={dragPreview} onDragPreview={setDragPreview}
         onSelect={onSelect} onClear={onClear} onToggle={onToggle} onOpen={onOpen} onEditWidget={onEditWidget} player={player(frameOf)} />

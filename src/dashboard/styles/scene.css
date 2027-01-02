@@ -134,6 +134,11 @@
 .scene-chosen .scene-values-fields{margin-top:0}
 /* Inhalt eines Widgets: die Felder von „Widgets“ in einer schmalen Spalte, darunter Gruppen von Rand zu Rand. */
 .scene-content.scene-content{justify-items:stretch}
+.scene-content-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.scene-content-copy{flex:0 0 auto;min-height:34px;padding:5px 9px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-raised);color:var(--color-ink);font-size:12px}
+.scene-content-copy:hover:not([aria-disabled=true]),.scene-content-copy:focus-visible{background:var(--color-float-hover)}
+.scene-content-copy:focus-visible{outline-offset:1px}
+.scene-content-copy[aria-disabled=true]{color:var(--color-muted);cursor:not-allowed}
 .scene-content-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;margin:0;padding:0;border:0}
 .scene-content-fields:disabled{opacity:.55}
 .scene-content .wg-form{grid-template-columns:minmax(0,1fr);gap:12px}
@@ -419,6 +424,12 @@ html:has(.scene-add-window){overflow:hidden}
 .scene-add-list{position:relative;height:100%;padding:0 4px 2px 0;overflow-y:auto;scroll-padding-bottom:44px;scrollbar-width:thin;scrollbar-gutter:stable}
 .scene-add-group{margin:0;padding:8px 6px 2px;color:var(--color-muted);font-size:12px;font-weight:600}
 .scene-add-item{display:flex;align-items:center;gap:10px;box-sizing:border-box;width:100%;height:auto;min-height:44px;padding:4px 6px;border:0;border-radius:var(--r-ctl);background:transparent;text-align:left}
+.scene-add-row{display:flex;align-items:center;gap:5px}
+.scene-add-row>.scene-add-item{flex:1;min-width:0}
+.scene-add-copy{flex:0 0 auto;min-height:34px;padding:5px 8px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-raised);color:var(--color-ink);font-size:12px;white-space:nowrap}
+.scene-add-copy:hover:not([aria-disabled=true]),.scene-add-copy:focus-visible{background:var(--color-float-hover)}
+.scene-add-copy:focus-visible{outline-offset:1px}
+.scene-add-copy[aria-disabled=true]{color:var(--color-muted);cursor:not-allowed}
 .scene-add-item:hover:not([aria-disabled=true]),.scene-add-item:focus-visible{background:var(--color-float-hover)}
 .scene-add-item:focus-visible{outline-offset:-2px}
 .scene-add-item>.ev-icon{justify-content:center;width:18px}
@@ -440,6 +451,7 @@ html:has(.scene-add-window){overflow:hidden}
   .scene-add-search input,.scene-add-window .seg button{height:44px;min-height:44px}
   .scene-new-alert>h3{display:block}
   .scene-new-alert-field input,.scene-new-alert-field select,.scene-new-alert-actions :is(.scene-link,.btn-primary){height:44px;min-height:44px}
+  .scene-add-copy,.scene-content-copy{min-height:44px}
   .scene-add-body>.float-title{padding-right:44px}
 }
 /* Quer gehaltenes Telefon: Damit Treffer zu sehen sind, rücken die Teile zusammen. */

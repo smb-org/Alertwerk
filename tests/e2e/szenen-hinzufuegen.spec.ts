@@ -86,7 +86,7 @@ const search = (page: Page) => dialog(page).getByRole("searchbox");
 const item = (page: Page, name: string) => dialog(page).locator(".scene-add-have [data-item]").filter({ has: page.locator("strong", { hasText: name }) });
 const row = (page: Page, target: string) => page.locator(`.scene-list-row[data-target-id="${target}"]`);
 
-const kindEntry = (page: Page, kind: WidgetKind) => dialog(page).locator(`[data-add-kind="${kind}"]`);
+const kindEntry = (page: Page, kind: WidgetKind | "alert") => dialog(page).locator(`[data-add-kind="${kind}"]`);
 
 async function boxOf(locator: Locator): Promise<{ x: number; y: number; width: number; height: number }> {
   return (await locator.boundingBox())!;
@@ -255,7 +255,7 @@ test("at 390 px the window takes the width, one column at a time, with 44 px tar
   await page.mouse.wheel(0, 5000);
   expect(await page.evaluate(() => scrollY)).toBe(scrolled);
   await dialog(page).getByRole("button", { name: "Neu anlegen" }).click();
-  await expect(dialog(page).getByText("Neue Alerts legst du unter „Alerts“ an.")).toBeVisible();
+  await expect(kindEntry(page, "alert")).toContainText("Mit Vorlage und Auslöser");
   await expect(dialog(page).locator("[data-item]").first()).toBeHidden();
   await expect(kindEntry(page, "web_page")).toBeVisible();
   expect(await smallTargets(page)).toEqual([]);

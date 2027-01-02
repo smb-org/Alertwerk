@@ -6,7 +6,7 @@ import { defaultHotWordsSettings } from "../../src/shared/hot-words";
 import { defaultTextImageItem, defaultTextImageSettings, textImageAt, textImageSize } from "../../src/shared/text-image";
 import * as widgetRender from "../../src/shared/widget-render";
 import type { SceneContent } from "../../src/shared/overlays";
-import type { WidgetPlace, WidgetView } from "../../src/shared/widgets";
+import { DEFAULT_WIDGET_PLACE, type WidgetPlace, type WidgetView } from "../../src/shared/widgets";
 import { openScene as openEditor, openView } from "./navigation";
 import { applyContent } from "./scene-content-server";
 import { sceneAlert } from "./scene-test-utils";
@@ -32,6 +32,12 @@ let isListFailing: boolean;
 /** Hält die Szenengröße auf; die Antwort steht erst danach fest. */
 let configGate: Promise<void> | null;
 let isConfigFailing: boolean;
+let loseCopyReply: boolean;
+let copyGate: Promise<void> | null;
+let hangNextWidgetList: boolean;
+let hangWidgetListAfterCopy: boolean;
+let hangAfterSuccessfulCopy: boolean;
+let madeCopies: string[];
 let liveSince: number | null;
 let media: unknown[];
 let sent: Sent[];
@@ -41,6 +47,27 @@ let alert: ReturnType<typeof sceneAlert>;
 function answerWrite({ path, body }: Sent): Response {
   const special = refuse?.();
   if (special) return special;
+  if (path === "/widgets" && body.copy_of) {
+    const original = stored.find(({ record_id }) => record_id === body.copy_of);
+    if (!original) return Response.json({ error: "validation_failed", fields: [{ field: "copy_of", code: "not_found" }] }, { status: 400 });
+    if (body.expected_content_print !== original.content_print || body.expected_address_revision !== original.address_revision) {
+      return Response.json({ error: "revision_conflict" }, { status: 409 });
+    }
+    if (stored.some(({ name }) => name.toLocaleLowerCase("de") === String(body.name).toLocaleLowerCase("de"))) {
+      return Response.json({ error: "validation_failed", fields: [{ field: "name", code: "duplicate" }] }, { status: 400 });
+    }
+    const id = Math.max(0, ...stored.map(({ id: savedId }) => savedId)) + 1;
+    const created = { ...original, id, record_id: `copy-${String(id)}`, revision: 1, name: String(body.name),
+      places: [], shown_in: [], place: { x: 5, y: 5, sw: 25 }, content_print: `copy-print-${String(id)}` };
+    stored = [...stored, created];
+    madeCopies.push(created.record_id);
+    if (loseCopyReply) { loseCopyReply = false; return Response.json({ error: "internal" }, { status: 500 }); }
+    if (hangAfterSuccessfulCopy) {
+      hangWidgetListAfterCopy = true;
+      hangAfterSuccessfulCopy = false;
+    }
+    return Response.json(created, { status: 201 });
+  }
   if (path === "/overlays/main/content") {
     const saved = applyContent({ scenes: [], alerts: [alert], widgets: stored, topfi: topfi.scene_place, mainSize: { w: 1920, h: 1080 } },
       "main", body as SceneContent);
@@ -64,6 +91,12 @@ beforeEach(() => {
   stored = [widget()];
   refuse = null;
   isListFailing = false;
+  loseCopyReply = false;
+  copyGate = null;
+  hangNextWidgetList = false;
+  hangWidgetListAfterCopy = false;
+  hangAfterSuccessfulCopy = false;
+  madeCopies = [];
   configGate = null;
   isConfigFailing = false;
   liveSince = null;
@@ -78,12 +111,21 @@ beforeEach(() => {
     if (method !== "GET") {
       const call = { method, path, body: init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {} };
       sent.push(call);
+      if (path === "/widgets" && call.body.copy_of && copyGate) await copyGate;
       return answerWrite(call);
     }
     switch (path) {
       case "/api/channels": return Response.json({ user_id: "1234", channels: [
         { channelId: "1234", login: "fixture_channel", displayName: "Fixture Channel", status: "active", role: "owner" }] });
-      case "/widgets": return isListFailing ? Response.json({ error: "internal" }, { status: 500 }) : Response.json({ widgets: stored });
+      case "/widgets": {
+        const shouldHang = hangNextWidgetList || hangWidgetListAfterCopy;
+        hangNextWidgetList = false;
+        hangWidgetListAfterCopy = false;
+        if (shouldHang) return new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+        });
+        return isListFailing ? Response.json({ error: "internal" }, { status: 500 }) : Response.json({ widgets: stored });
+      }
       case "/alerts": return Response.json({ alerts: [alert] });
       case "/config": await configGate; return isConfigFailing ? Response.json({ error: "internal" }, { status: 500 }) : Response.json({ config: { alert_box: { preset: "16:9", w: 1920, h: 1080 } }, block_terms: [], revision: 1 });
       case "/topfi": return Response.json(topfi);
@@ -100,10 +142,11 @@ beforeEach(() => {
     return this.matches("[data-scene-stage]") ? rect(1000, 500) : this.matches(".scene-widget") ? rect(280, 280) : rect(0, 0);
   });
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const target = (id: string) => document.querySelector<HTMLElement>(`[data-scene-stage] [data-scene-id="${id}"]`);
 const frame = () => target("widget:7")!;
+const addButton = () => document.querySelector<HTMLButtonElement>("[data-scene-list] [data-scene-add]")!;
 const row = (id: string) => document.querySelector<HTMLElement>(`.scene-list-row[data-target-id="${id}"]`)!;
 const rowNames = () => [...document.querySelectorAll(".scene-list-row strong")].map((name) => name.textContent);
 const puts = () => sent.filter(({ method }) => method === "PUT");
@@ -151,6 +194,9 @@ async function openWithWidget() {
   await waitFor(() => expect(frame()).toHaveAttribute("aria-disabled", "false"));
   return view;
 }
+async function flushTasks(): Promise<void> {
+  for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
+}
 
 describe("Widgets in der Szene", () => {
   it("stehen in der Liste vor Topfi und den Alerts und auf der Bühne unter den Alerts", async () => {
@@ -176,6 +222,210 @@ describe("Widgets in der Szene", () => {
     stored = [widget({ id: 8, record_id: "record-b", kind: "later", name: "Später" }), widget()];
     await openWithWidget();
     expect(rowNames()).toEqual(["Wortliste", "Topfi", "Raid"]);
+  });
+
+  it("stellt „Hier als Kopie“ neben Inhalt bereit und verschiebt Änderungen nur zur neuen Kopie", async () => {
+    const settings = { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Alter Text" }] };
+    const original = widget({ id: 8, record_id: "record-copy", kind: "text_image", name: "Banner", settings, content_print: "print-banner",
+      places: [{ overlay: "main", place: { x: 30, y: 20, sw: 35 } }, { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }],
+      place: { x: 30, y: 20, sw: 35 }, shown_in: ["main", "irl"] });
+    stored = [original];
+    await openScene();
+    await waitFor(() => expect(target("widget:8")).toHaveAttribute("aria-disabled", "false"));
+    fireEvent.click(row("widget:8"));
+    const content = document.querySelector<HTMLElement>("[data-scene-content]")!;
+    const text = within(content).getByRole("textbox", { name: "Text" });
+    fireEvent.change(text, { target: { value: "Neuer Text" } });
+    fireEvent.click(within(content).getByRole("button", { name: /Name, Format, Zeitplan/u }));
+    fireEvent.change(within(content).getByRole("textbox", { name: "Name" }), { target: { value: "Neuer Banner" } });
+    fireEvent.click(within(content).getByRole("button", { name: "Hier als Kopie" }));
+    await waitFor(() => expect(row("widget:9")).toHaveAttribute("aria-current", "true"));
+
+    const created = stored.find(({ record_id }) => record_id === madeCopies[0])!;
+    expect(created.name).toBe("Neuer Banner (Kopie)");
+    expect(sent.find(({ method, path }) => method === "POST" && path === "/widgets")?.body).toMatchObject({
+      copy_of: original.record_id, name: "Neuer Banner (Kopie)", expected_content_print: "print-banner", expected_address_revision: null
+    });
+    expect(within(document.querySelector<HTMLElement>("[data-scene-content]")!).getByRole("textbox", { name: "Text" })).toHaveValue("Neuer Text");
+    expect(stored.find(({ id }) => id === original.id)?.settings).toEqual(settings);
+    const body = await saveScene();
+    expect(body).toMatchObject({ widgets: [
+      { id: original.id, record_id: original.record_id, placed: false },
+      { id: created.id, record_id: created.record_id, placed: true, shown: true,
+        x: { from: DEFAULT_WIDGET_PLACE.x, to: 30 }, y: { from: DEFAULT_WIDGET_PLACE.y, to: 20 },
+        sw: { from: DEFAULT_WIDGET_PLACE.sw, to: 35 },
+        content: { from: created.content_print, name: "Neuer Banner",
+          settings: { items: [{ ...defaultTextImageItem(), text: "Neuer Text" }] } }
+      }
+    ] });
+    expect(stored.find(({ id }) => id === original.id)?.settings).toEqual(settings);
+    expect(stored.find(({ id }) => id === created.id)).toMatchObject({ name: "Neuer Banner", settings: { items: [{ text: "Neuer Text" }] } });
+  });
+
+  it("zeigt einen belegten übernommenen Namen am Feld der Kopie", async () => {
+    const original = widget({ id: 8, record_id: "record-name-source", kind: "text_image", name: "Banner",
+      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Text" }] }, places: [
+        { overlay: "main", place: { x: 30, y: 20, sw: 35 } }, { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }],
+      place: { x: 30, y: 20, sw: 35 }, shown_in: ["main", "irl"] });
+    const taken = widget({ id: 12, record_id: "record-name-taken", kind: "text_image", name: "Schon belegt", places: [
+      { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }], place: { x: 50, y: 60, sw: 30 }, shown_in: [] });
+    stored = [original, taken];
+    await openScene();
+    fireEvent.click(row("widget:8"));
+    const content = document.querySelector<HTMLElement>("[data-scene-content]")!;
+    fireEvent.click(within(content).getByRole("button", { name: /Name, Format, Zeitplan/u }));
+    fireEvent.change(within(content).getByRole("textbox", { name: "Name" }), { target: { value: "Schon belegt" } });
+    fireEvent.click(within(content).getByRole("button", { name: "Hier als Kopie" }));
+    await waitFor(() => expect(row("widget:13")).toBeInTheDocument());
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(within(document.querySelector<HTMLElement>("[data-scene-content]")!)
+      .getByRole("textbox", { name: "Name" })).toHaveAccessibleDescription("Ein anderes Widget heißt schon so."));
+    expect(stored.find(({ id }) => id === original.id)?.name).toBe("Banner");
+  });
+
+  it("begrenzt die Namensabfrage vor dem Anlegen einer Kopie", async () => {
+    const original = widget({ id: 8, record_id: "record-away", kind: "text_image", name: "Banner", places: [
+      { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }], place: { x: 50, y: 60, sw: 30 }, shown_in: [] });
+    stored = [original];
+    await openScene();
+    fireEvent.click(addButton());
+    vi.useFakeTimers();
+    hangNextWidgetList = true;
+    const copyButton = screen.getByRole("button", { name: "Banner als Kopie hinzufügen" });
+    fireEvent.click(copyButton);
+    await act(async () => { await flushTasks(); await vi.advanceTimersByTimeAsync(15_000); });
+    expect(sent.filter(({ method, path }) => method === "POST" && path === "/widgets")).toHaveLength(0);
+    expect(copyButton).not.toHaveTextContent("Kopie wird angelegt");
+  });
+
+  it("legt „Als Kopie“ aus der Antwort an, auch wenn die Liste danach nicht lädt", async () => {
+    const original = widget({ id: 8, record_id: "record-away", kind: "text_image", name: "Banner", places: [
+      { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }], place: { x: 50, y: 60, sw: 30 }, shown_in: [] });
+    stored = [original];
+    await openScene();
+    fireEvent.click(addButton());
+    hangAfterSuccessfulCopy = true;
+    fireEvent.click(screen.getByRole("button", { name: "Banner als Kopie hinzufügen" }));
+    await waitFor(() => expect(row("widget:9")).toBeInTheDocument());
+    expect(madeCopies).toHaveLength(1);
+    expect(document.querySelector("[data-toast]")).toHaveTextContent("Kopie");
+  });
+
+  it("lässt eine angelegte Kopie unter Widgets, wenn der frische Originalstand fehlt", async () => {
+    const original = widget({ id: 8, record_id: "record-here-and-away", kind: "text_image", name: "Banner", places: [
+      { overlay: "main", place: { x: 30, y: 20, sw: 35 } }, { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }],
+      place: { x: 30, y: 20, sw: 35 }, shown_in: ["main", "irl"] });
+    stored = [original];
+    await openScene();
+    fireEvent.click(row("widget:8"));
+    hangAfterSuccessfulCopy = true;
+    fireEvent.click(within(document.querySelector<HTMLElement>("[data-scene-content]")!).getByRole("button", { name: "Hier als Kopie" }));
+    await waitFor(() => expect(madeCopies).toHaveLength(1));
+    await waitFor(() => {
+      expect(document.querySelector("[data-toast]")).toHaveTextContent("unter „Widgets“");
+    }, { timeout: 4_500 });
+    expect(madeCopies).toHaveLength(1);
+    expect(row("widget:8")).toBeInTheDocument();
+    expect(row("widget:9")).not.toBeInTheDocument();
+    expect(document.querySelector("[data-toast]")).toHaveTextContent("unter „Widgets“");
+    expect(document.querySelector("[data-toast]")).not.toHaveTextContent("unklar");
+  });
+
+  it("sperrt Speichern und Inhaltsfelder, solange „Hier als Kopie“ läuft", async () => {
+    const original = widget({ id: 8, record_id: "record-copy-lock", kind: "text_image", name: "Banner",
+      settings: { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Alter Text" }] }, places: [
+      { overlay: "main", place: { x: 30, y: 20, sw: 35 } }, { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }],
+      place: { x: 30, y: 20, sw: 35 }, shown_in: ["main", "irl"] });
+    stored = [original];
+    let release!: () => void;
+    copyGate = new Promise<void>((resolve) => { release = resolve; });
+    await openScene();
+    fireEvent.click(row("widget:8"));
+    const content = document.querySelector<HTMLElement>("[data-scene-content]")!;
+    fireEvent.change(within(content).getByRole("textbox", { name: "Text" }), { target: { value: "Eigener Text" } });
+    const copyButton = within(content).getByRole("button", { name: "Hier als Kopie" });
+    fireEvent.click(copyButton);
+    await waitFor(() => expect(sent.some(({ method, path }) => method === "POST" && path === "/widgets")).toBe(true));
+    expect(copyButton).toHaveAttribute("aria-disabled", "true");
+    expect(copyButton).toHaveTextContent("Kopie wird angelegt …");
+    expect(within(content).getByRole("textbox", { name: "Text" })).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
+    fireEvent.click(saveButton());
+    expect(sent.some(({ method, path }) => method === "PUT" && path === "/overlays/main/content")).toBe(false);
+    release();
+    await waitFor(() => expect(row("widget:9")).toBeInTheDocument());
+  });
+
+  it("sperrt „Als Kopie“ und zeigt den laufenden Auftrag", async () => {
+    const original = widget({ id: 8, record_id: "record-away-lock", kind: "text_image", name: "Banner", places: [
+      { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }], place: { x: 50, y: 60, sw: 30 }, shown_in: [] });
+    stored = [original];
+    let release!: () => void;
+    copyGate = new Promise<void>((resolve) => { release = resolve; });
+    await openScene();
+    fireEvent.click(addButton());
+    const addCopy = screen.getByRole("button", { name: "Banner als Kopie hinzufügen" });
+    fireEvent.click(addCopy);
+    fireEvent.click(addCopy);
+    await waitFor(() => expect(sent.some(({ method, path }) => method === "POST" && path === "/widgets")).toBe(true));
+    const copyButton = screen.getByRole("button", { name: "Kopie wird angelegt …" });
+    expect(copyButton).toHaveAttribute("aria-disabled", "true");
+    release();
+    await waitFor(() => expect(row("widget:9")).toBeInTheDocument());
+  });
+
+  it("legt bei einem Revisionskonflikt keine Kopie an und zeigt den bestehenden Inhaltskonflikt", async () => {
+    const settings = { ...defaultTextImageSettings(), items: [{ ...defaultTextImageItem(), text: "Alter Text" }] };
+    const original = widget({ id: 8, record_id: "record-stale-copy", kind: "text_image", name: "Banner", settings, content_print: "print-banner",
+      places: [{ overlay: "main", place: { x: 30, y: 20, sw: 35 } }, { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }],
+      place: { x: 30, y: 20, sw: 35 }, shown_in: ["main", "irl"] });
+    stored = [original];
+    await openScene();
+    await waitFor(() => expect(target("widget:8")).toHaveAttribute("aria-disabled", "false"));
+    fireEvent.click(row("widget:8"));
+    const content = document.querySelector<HTMLElement>("[data-scene-content]")!;
+    fireEvent.change(within(content).getByRole("textbox", { name: "Text" }), { target: { value: "Eigener Text" } });
+    stored = [{ ...original, settings: { ...settings, items: [{ ...defaultTextImageItem(), text: "Nebenan" }] }, content_print: "remote-print" }];
+
+    fireEvent.click(within(content).getByRole("button", { name: "Hier als Kopie" }));
+    await act(async () => { await flushTasks(); });
+    expect(sent.filter(({ method, path }) => method === "POST" && path === "/widgets")).toHaveLength(1);
+    await waitFor(() => expect(document.querySelector("[data-content-conflict]")).toBeInTheDocument());
+    expect(document.querySelector("[data-scene-content] .scene-content-copy")).toHaveAttribute("aria-disabled", "true");
+    expect(document.querySelector("[data-toast]")).toHaveTextContent("Prüfe den Konflikt");
+    expect(madeCopies).toEqual([]);
+    expect(stored[0]!.settings).toMatchObject({ items: [{ text: "Nebenan" }] });
+  });
+
+  it("legt aus „Als Kopie“ nur eine Kopie an und gibt ihr den Standardplatz mit Auto-Auge", async () => {
+    const original = widget({ id: 8, record_id: "record-away", kind: "text_image", name: "Banner", places: [
+      { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }], place: { x: 50, y: 60, sw: 30 }, shown_in: [] });
+    stored = [original];
+    await openScene();
+    fireEvent.click(addButton());
+    fireEvent.click(screen.getByRole("button", { name: "Banner als Kopie hinzufügen" }));
+    await waitFor(() => expect(row("widget:9")).toBeInTheDocument());
+    expect(madeCopies).toHaveLength(1);
+    expect(stored.find(({ id }) => id === original.id)?.places).toEqual(original.places);
+    expect(stored.find(({ id }) => id === 9)?.places).toEqual([]);
+    expect(await saveScene()).toMatchObject({ widgets: [{ id: 9, placed: true, shown: "auto" }] });
+  });
+
+  it("behält nach verlorener Antwort denselben Kopienamen beim erneuten Versuch", async () => {
+    const original = widget({ id: 8, record_id: "record-away", kind: "text_image", name: "Banner", places: [
+      { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }], place: { x: 50, y: 60, sw: 30 }, shown_in: [] });
+    stored = [original];
+    loseCopyReply = true;
+    await openScene();
+    fireEvent.click(addButton());
+    const copyButton = () => screen.getByRole("button", { name: "Banner als Kopie hinzufügen" });
+    fireEvent.click(copyButton());
+    await waitFor(() => expect(document.querySelector("[data-add-problem]")).toBeInTheDocument());
+    fireEvent.click(copyButton());
+    await waitFor(() => expect(sent.filter(({ method, path }) => method === "POST" && path === "/widgets")).toHaveLength(2));
+    expect(madeCopies).toHaveLength(1);
+    expect(sent.filter(({ method, path }) => method === "POST" && path === "/widgets").map(({ body }) => body.name))
+      .toEqual(["Banner (Kopie)", "Banner (Kopie)"]);
   });
 
   it("sperren Alerts und Topfi nicht, wenn nur ihre Abfrage scheitert", async () => {

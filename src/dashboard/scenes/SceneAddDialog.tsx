@@ -36,13 +36,15 @@ function usePlacement(dialog: { current: HTMLDialogElement | null }, anchor: () 
 /** Wonach es beim Öffnen sucht und wessen Eintrag dann den Fokus hat. */
 export interface AddStart { query: string; target: SceneTarget }
 
-export function SceneAddDialog({ sceneName, start, stock, pending, problem, rules, pendingRules, anchor, onPick, onCreate, onCreateAlert, onClose }: {
+export function SceneAddDialog({ sceneName, start, stock, pending, copyPending, problem, rules, pendingRules, anchor, onPick, onCopy, onCreate, onCreateAlert, onClose }: {
   sceneName: string;
   /** Nur nach einem Sprung zu etwas, das nicht in der Szene liegt. */
   start?: AddStart;
   stock: AddStock;
   /** Die Art, die gerade angelegt wird; solange ist das Fenster gesperrt. */
   pending: NewKind | null;
+  /** Datensatz der Widget-Kopie, die gerade angelegt wird. */
+  copyPending: string | null;
   /** Warum das letzte „Neu anlegen“ nichts geliefert hat. */
   problem: CreateProblem | null;
   rules?: readonly SavedSceneRule[];
@@ -50,6 +52,7 @@ export function SceneAddDialog({ sceneName, start, stock, pending, problem, rule
   /** Der Knopf, an dem es hängt. */
   anchor: () => HTMLElement | null;
   onPick: (entry: AddEntry) => void;
+  onCopy: (entry: AddEntry) => void;
   onCreate: (kind: WidgetKind) => void;
   onCreateAlert: (input: NewAlertSubmit) => void;
   /** Ohne Auswahl geschlossen. */
@@ -65,7 +68,7 @@ export function SceneAddDialog({ sceneName, start, stock, pending, problem, rule
   const [alertFormOpen, setAlertFormOpen] = useState(false);
   const alertItem = useRef<HTMLButtonElement>(null);
   const restoreAlertFocus = useRef(false);
-  const isLocked = pending !== null;
+  const isLocked = pending !== null || copyPending !== null;
   // Was vielleicht angelegt ist, soll links zu sehen sein.
   const [seenProblem, setSeenProblem] = useState(problem);
   if (problem !== seenProblem) {
@@ -156,7 +159,8 @@ export function SceneAddDialog({ sceneName, start, stock, pending, problem, rule
               const found = view.entries.filter((entry) => entry.group === group);
               return found.length > 0 && <div key={group} role="group" aria-label={label}>
                 {filter === "all" && <p className="scene-add-group" aria-hidden="true">{label}</p>}
-                {found.map((entry) => <Entry key={String(entry.target)} entry={entry} isLocked={isLocked} onPick={onPick} />)}
+                {found.map((entry) => <Entry key={String(entry.target)} entry={entry} isLocked={isLocked} copyPending={copyPending}
+                  onPick={onPick} onCopy={onCopy} />)}
               </div>;
             })}
             {view.entries.length === 0 ? <p className="scene-add-none">{addNoneText(filter, query)}</p>
@@ -196,13 +200,26 @@ export function SceneAddDialog({ sceneName, start, stock, pending, problem, rule
 }
 
 /** Gesperrt bleibt der Eintrag fokussierbar, damit sein Grund zu hören ist. */
-function Entry({ entry, isLocked, onPick }: { entry: AddEntry; isLocked: boolean; onPick: (entry: AddEntry) => void }) {
+function Entry({ entry, isLocked, copyPending, onPick, onCopy }: { entry: AddEntry; isLocked: boolean; copyPending: string | null;
+  onPick: (entry: AddEntry) => void; onCopy: (entry: AddEntry) => void }) {
+  const reasonId = useId();
   const detail = entry.blocked ?? entry.detail;
-  return <button type="button" className="scene-add-item" data-item data-add-target={entry.target}
-    aria-disabled={isLocked || entry.blocked !== null || undefined} onClick={() => { if (!isLocked && entry.blocked === null) onPick(entry); }}>
-    <SceneIcon icon={entry.icon} />
-    <span><strong title={entry.name}>{entry.name}</strong><small title={detail}>{detail}</small></span>
-  </button>;
+  const copyInProgress = copyPending !== null && entry.recordId === copyPending;
+  return <div className="scene-add-row">
+    <button type="button" className="scene-add-item" data-item data-add-target={entry.target}
+      aria-disabled={isLocked || entry.blocked !== null || undefined} onClick={() => { if (!isLocked && entry.blocked === null) onPick(entry); }}>
+      <SceneIcon icon={entry.icon} />
+      <span><strong title={entry.name}>{entry.name}</strong><small title={detail}>{detail}</small></span>
+    </button>
+    {entry.canCopy && <button type="button" className="scene-add-copy"
+      aria-label={copyInProgress ? "Kopie wird angelegt …" : `${entry.name} als Kopie hinzufügen`}
+      aria-disabled={isLocked || entry.copyBlocked !== null || undefined}
+      aria-describedby={entry.copyBlocked ? reasonId : undefined} title={entry.copyBlocked ?? undefined}
+      {...onceClicked(() => { if (!isLocked && entry.copyBlocked === null) onCopy(entry); })}>
+      {copyInProgress ? "Kopie wird angelegt …" : "Als Kopie"}
+    </button>}
+    {entry.canCopy && entry.copyBlocked && <span id={reasonId} className="sr-only">{entry.copyBlocked}</span>}
+  </div>;
 }
 
 /** Eine Art unter „Neu anlegen“. Ein Doppelklick legt eines an. */

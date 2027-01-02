@@ -9,8 +9,8 @@ import { kindFullText, widgetErrorText, widgetLimitText } from "../widgets/widge
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
 import { alertInScene, scenesOfAlert, widgetInScene } from "./scene-places";
 import type { SceneIconKind } from "./scene-rows";
-import { CREATE_ALERT_UNCLEAR_TEXT, CREATE_UNCLEAR_TEXT, lockedText, newKindTexts, notReadyText, ONCE_FETCH_TEXT, ONCE_HERE_TEXT,
-  peekingText, topfiAwayText, whereText, widgetFullText } from "./scene-texts";
+import { COPY_EXISTS_TEXT, COPY_GONE_TEXT, COPY_REVISION_TEXT, COPY_UNCLEAR_TEXT, CREATE_ALERT_UNCLEAR_TEXT, CREATE_UNCLEAR_TEXT,
+  lockedText, newKindTexts, notReadyText, ONCE_FETCH_TEXT, ONCE_HERE_TEXT, peekingText, topfiAwayText, whereText, widgetFullText } from "./scene-texts";
 
 export type AddFilter = "all" | "widgets" | "alerts";
 type AddGroup = "topfi" | "widgets" | "alerts";
@@ -39,6 +39,19 @@ export function createProblem(error: unknown, kind: string, isSent: boolean): Cr
   return { isUnclear, text: isUnclear ? CREATE_UNCLEAR_TEXT : widgetErrorText(error, kind) };
 }
 
+/** Warum keine bekannte Kopie zurückkam. Bei unklarem Ausgang bleibt ihr Name für einen sicheren Versuch erhalten. */
+export function copyProblem(error: unknown, isSent: boolean): CreateProblem {
+  if (error instanceof ApiError && error.code === "revision_conflict") return { isUnclear: false, text: COPY_REVISION_TEXT };
+  if (error instanceof ApiError && error.data?.fields?.some(({ field, code }) => field === "copy_of" && code === "not_found")) {
+    return { isUnclear: false, text: COPY_GONE_TEXT };
+  }
+  if (error instanceof ApiError && error.data?.fields?.some(({ field, code }) => field === "name" && code === "duplicate")) {
+    return { isUnclear: true, text: COPY_EXISTS_TEXT };
+  }
+  const isUnclear = isSent && (!(error instanceof ApiError) || (error.status >= 500 && !refusedCodes.has(error.code)));
+  return { isUnclear, text: isUnclear ? COPY_UNCLEAR_TEXT : widgetErrorText(error) };
+}
+
 export interface AddEntry {
   target: SceneTarget;
   group: AddGroup;
@@ -48,6 +61,11 @@ export interface AddEntry {
   icon: SceneIconKind;
   /** Warum es sich gerade nicht hinzufügen lässt. */
   blocked: string | null;
+  /** Bekannte Widget-Art in einer anderen Szene. */
+  canCopy: boolean;
+  /** Warum sich das Widget gerade nicht kopieren lässt. */
+  copyBlocked: string | null;
+  recordId?: string;
   /** Neben dem Namen, wonach die Suche findet. */
   terms: readonly string[];
 }
@@ -78,8 +96,15 @@ export function addBlockedReason({ isPeeking, isBusy, isReady }: {
   return (target) => isPeeking ? peekingText : isBusy ? lockedText : isReady(target) ? null : notReadyText;
 }
 
+/** Grenzen für beide Kopierwege und danach eine mögliche Sperre des Editors. */
+export function widgetCopyBlockedReason(widget: WidgetView, widgets: readonly WidgetView[], blocked: string | null): string | null {
+  const info = widgetKindInfo(widget.kind);
+  const count = widgets.filter((item) => item.kind === widget.kind).length;
+  return info && count >= info.max ? kindFullText(info) : widgets.length >= WIDGET_LIMIT ? widgetLimitText : blocked;
+}
+
 /** `alerts` und `widgets` sind alle des Kanals, mit dem Entwurf darüber. */
-export function addStock({ sceneKey, scenes, alerts, widgets, topfiScene, blockedReason }: {
+export function addStock({ sceneKey, scenes, alerts, widgets, topfiScene, blockedReason, copyBlockedReason }: {
   sceneKey: string;
   scenes: readonly OverlayInfo[] | undefined;
   alerts: readonly EditorAlert[];
@@ -87,6 +112,7 @@ export function addStock({ sceneKey, scenes, alerts, widgets, topfiScene, blocke
   /** Die Szene, in der Topfi mit dem Entwurf liegt. */
   topfiScene: string;
   blockedReason: (target: SceneTarget) => string | null;
+  copyBlockedReason?: (widget: WidgetView) => string | null;
 }): AddStock {
   /** Erst, was nirgends liegt, dann nach Namen. */
   const order = <T extends { name: string }>(items: readonly T[], isNowhere: (item: T) => boolean): T[] =>
@@ -98,13 +124,15 @@ export function addStock({ sceneKey, scenes, alerts, widgets, topfiScene, blocke
   const here = widgets.length - awayWidgets.length + alerts.length - awayAlerts.length + (isTopfiAway ? 0 : 1);
 
   const topfi: AddEntry[] = !isTopfiAway ? [] : [{ target: "topfi", group: "topfi", name: "Topfi", icon: { type: "topfi" },
-    detail: topfiAwayText(scenes?.find(({ key }) => key === topfiScene)?.name), blocked: blockedReason("topfi"), terms: [] }];
+    detail: topfiAwayText(scenes?.find(({ key }) => key === topfiScene)?.name), blocked: blockedReason("topfi"), canCopy: false, copyBlocked: null, terms: [] }];
   const widgetEntries = order(awayWidgets, ({ places }) => places.length === 0).map((widget): AddEntry => {
     const label = widgetKindInfo(widget.kind)?.label ?? "Widget";
     const target = widgetTarget(widget);
+    const canCopy = (widget.kind === "text_image" || widget.kind === "web_page") && widget.places.length > 0;
     return { target, group: "widgets", name: widget.name, icon: { type: "widget", kind: widget.kind },
       detail: `${label} · ${whereText(widget.places.map(({ overlay }) => overlay), scenes, "liegt in keiner Szene")}`,
-      blocked: widget.places.length >= WIDGET_PLACE_LIMIT ? widgetFullText : blockedReason(target), terms: [label] };
+      blocked: widget.places.length >= WIDGET_PLACE_LIMIT ? widgetFullText : blockedReason(target), canCopy, recordId: widget.record_id,
+      copyBlocked: canCopy ? widgetCopyBlockedReason(widget, widgets, copyBlockedReason?.(widget) ?? blockedReason(target)) : null, terms: [label] };
   });
   const alertEntries = order(awayAlerts, ({ places }) => places?.length === 0).map((alert): AddEntry => {
     const event = (alert.used_by?.[0] as { event?: string } | undefined)?.event;
@@ -113,7 +141,7 @@ export function addStock({ sceneKey, scenes, alerts, widgets, topfiScene, blocke
     const playsNowhere = scenesOfAlert(alert).length === 0;
     return { target: alert.id, group: "alerts", name: alert.name, icon: { type: "alert", event },
       detail: `Alert · ${trigger} · ${whereText(playsNowhere ? [] : (alert.places ?? []).map(({ overlay }) => overlay), scenes, "spielt nirgends")}`,
-      blocked: blockedReason(alert.id), terms: ["Alert", trigger] };
+      blocked: blockedReason(alert.id), canCopy: false, copyBlocked: null, terms: ["Alert", trigger] };
   });
   const alertKind: AddKind = { kind: "alert", name: "Alert", detail: "Mit Vorlage und Auslöser",
     blocked: alerts.length >= ALERT_LIMIT ? `${String(ALERT_LIMIT)} von ${String(ALERT_LIMIT)} Alerts angelegt` : blockedReason(0), existing: null };

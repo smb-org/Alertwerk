@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   applyDraft, bringTopfi, dropRemoved, emptyDraft, holdElement, isEmptyDraft, placeAlert, placeElement, placeTopfi, placeWidget, pruneDraft, removedHere,
-  requestBody, resizeScene, rowChanges, setAlertOn, setAlertPlaced, setWidgetPlaced, setWidgetShown, takenOutElements, type SceneData, type SceneDraft
+  replaceWidgetWithCopy, requestBody, resizeScene, rowChanges, setAlertOn, setAlertPlaced, setWidgetContent, setWidgetPlaced, setWidgetShown,
+  takenOutElements, type SceneData, type SceneDraft
 } from "../../src/dashboard/scenes/scene-draft";
 import { conflictsOf, isContested, keepMine, reconcileDraft, takeTheirs } from "../../src/dashboard/scenes/scene-conflicts";
 import type { OverlayInfo } from "../../src/shared/overlays";
 import { DEFAULT_WIDGET_PLACE, type WidgetView } from "../../src/shared/widgets";
 import { addPendingSceneRule, createSceneRule, hasSavedRuleRecord, pendingRuleForAlert } from "../../src/dashboard/scenes/scene-new-alert";
+import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared/text-image";
+import { defaultWebPageSettings } from "../../src/shared/web-page";
 
 const frame = { w: 800, h: 200, x: 10, y: 20, sw: 30 };
 
@@ -166,6 +169,88 @@ describe("adding and taking out a widget", () => {
     expect(isShown(off, saved)).toBe(false);
     expect(requestBody(off, saved)!.widgets![0]!.shown).toBe(false);
     expect(requestBody(setWidgetShown(off, saved, "w", true), saved)!.widgets![0]!.shown).toBe(true);
+  });
+
+  it("moves only the edited content to a copy and takes the original out of this scene", () => {
+    const item = { ...defaultTextImageItem(), text: "Alter Text" };
+    const original = widget(20, "copy-source", { kind: "text_image", name: "Banner", settings: { ...defaultTextImageSettings(), items: [item] },
+      places: [{ overlay: "main", place: { x: 40, y: 30, sw: 20 } }, { overlay: "irl", place: { x: 4, y: 5, sw: 25 } }],
+      shown_in: ["irl"], place: { x: 40, y: 30, sw: 20 } });
+    const saved = data({ widgets: [original] });
+    let draft = setWidgetContent(main(), saved, original.record_id, { inputs: {
+      name: "Neuer Banner", items: [{ ...item, text: "Neuer Text" }] } });
+    draft = placeWidget(draft, saved, original.record_id, { x: 70 });
+    draft = setWidgetShown(draft, saved, original.record_id, true);
+    const copy = widget(21, "copy-new", { kind: "text_image", name: "Neuer Banner (Kopie)", settings: original.settings,
+      places: [], shown_in: [], content_print: "copy-print", place: DEFAULT_WIDGET_PLACE });
+
+    const copied = replaceWidgetWithCopy(draft, saved, original.record_id, copy);
+    expect(requestBody(copied, { ...saved, widgets: [...saved.widgets!, copy] })!.widgets).toEqual([
+      { id: original.id, record_id: original.record_id, placed: false },
+      { id: copy.id, record_id: copy.record_id, placed: true, shown: true,
+        x: { from: DEFAULT_WIDGET_PLACE.x, to: 70 }, y: { from: DEFAULT_WIDGET_PLACE.y, to: 30 },
+        sw: { from: DEFAULT_WIDGET_PLACE.sw, to: 20 },
+        content: { from: "copy-print", name: "Neuer Banner",
+          settings: { ...original.settings, items: [{ ...item, text: "Neuer Text" }] } } }
+    ]);
+    const applied = applyDraft(copied, { ...saved, widgets: [...saved.widgets!, copy] });
+    expect(applied.widgets!.find(({ record_id }) => record_id === original.record_id)).toMatchObject({
+      name: "Banner", settings: original.settings, places: [{ overlay: "irl" }], shown_in: ["irl"]
+    });
+    expect(applied.widgets!.find(({ record_id }) => record_id === copy.record_id)).toMatchObject({
+      name: "Neuer Banner", settings: { ...original.settings, items: [{ ...item, text: "Neuer Text" }] },
+      places: [{ overlay: "main", place: { x: 70, y: 30, sw: 20 } }], shown_in: ["main"]
+    });
+  });
+
+  it("copies the refreshed place and eye unless this tab has its own changes", () => {
+    const old = widget(20, "copy-source", { kind: "text_image", places: [{ overlay: "main", place: { x: 10, y: 20, sw: 30 } },
+      { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }], shown_in: ["irl"] });
+    const saved = data({ widgets: [old] });
+    const refreshed = widget(20, "copy-source", { kind: "text_image", places: [{ overlay: "main", place: { x: 60, y: 25, sw: 35 } },
+      { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }], shown_in: ["irl"], place: { x: 60, y: 25, sw: 35 } });
+    const latest = data({ widgets: [refreshed] });
+    const copy = widget(21, "copy-new", { kind: "text_image", name: "Widget copy", places: [], shown_in: [], place: DEFAULT_WIDGET_PLACE });
+
+    const inherited = replaceWidgetWithCopy(main(), latest, old.record_id, copy);
+    expect(requestBody(inherited, { ...latest, widgets: [...latest.widgets!, copy] })!.widgets![1]).toMatchObject({
+      record_id: copy.record_id, placed: true, shown: false, x: { to: 60 }, y: { to: 25 }, sw: { to: 35 }
+    });
+    const mine = setWidgetShown(placeWidget(main(), saved, old.record_id, { x: 90 }), saved, old.record_id, true);
+    const kept = replaceWidgetWithCopy(mine, latest, old.record_id, copy);
+    expect(requestBody(kept, { ...latest, widgets: [...latest.widgets!, copy] })!.widgets![1]).toMatchObject({
+      record_id: copy.record_id, placed: true, shown: true, x: { to: 90 }, y: { to: 25 }, sw: { to: 35 }
+    });
+  });
+
+  it("moves a typed foreign address only to the copy and leaves it out of the removed original", () => {
+    const original = widget(20, "page-source", { kind: "web_page", name: "Seite", settings: { ...defaultWebPageSettings() },
+      address_host: "alt.example", address_revision: 4, places: [{ overlay: "main", place: { x: 40, y: 30, sw: 20 } },
+        { overlay: "irl", place: { x: 4, y: 5, sw: 25 } }] });
+    const saved = data({ widgets: [original] });
+    const typedAddress = "https://neu.example/box?private=word";
+    const draft = setWidgetContent(main(), saved, original.record_id, { inputs: { name: "Neue Seite", address: typedAddress } });
+    const copy = widget(21, "page-copy", { kind: "web_page", name: "Neue Seite (Kopie)", settings: original.settings,
+      address_host: "alt.example", address_revision: 9, places: [], shown_in: [], place: DEFAULT_WIDGET_PLACE });
+    const copied = replaceWidgetWithCopy(draft, saved, original.record_id, copy);
+    const sent = requestBody(copied, { ...saved, widgets: [...saved.widgets!, copy] })!.widgets!;
+
+    expect(sent[0]).toEqual({ id: original.id, record_id: original.record_id, placed: false });
+    expect(sent[1]).toMatchObject({ id: copy.id, record_id: copy.record_id, address: { to: typedAddress, from_revision: 9 } });
+    expect(sent[1]).not.toHaveProperty("name");
+    expect(applyDraft(copied, { ...saved, widgets: [...saved.widgets!, copy] }).widgets!
+      .find(({ record_id }) => record_id === original.record_id)).toMatchObject({ address_host: "alt.example", name: "Seite" });
+  });
+
+  it("does not switch on a copy when the refreshed original is off or no longer here", () => {
+    const original = widget(20, "copy-source", { kind: "text_image", places: [{ overlay: "main", place: { x: 30, y: 20, sw: 25 } },
+      { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }], shown_in: ["irl"] });
+    const copy = widget(21, "copy-new", { kind: "text_image", places: [], shown_in: [], place: DEFAULT_WIDGET_PLACE });
+    const off = replaceWidgetWithCopy(main(), data({ widgets: [original] }), original.record_id, copy);
+    expect(requestBody(off, { ...data({ widgets: [original] }), widgets: [original, copy] })!.widgets![1]).toMatchObject({ shown: false });
+    const gone = widget(20, "copy-source", { kind: "text_image", places: [{ overlay: "irl", place: { x: 50, y: 60, sw: 30 } }], shown_in: ["irl"] });
+    const unchanged = main();
+    expect(replaceWidgetWithCopy(unchanged, data({ widgets: [gone] }), gone.record_id, copy)).toBe(unchanged);
   });
 
   it("sends only placed for a shown widget taken out", () => {
