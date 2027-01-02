@@ -3,12 +3,12 @@ import { join } from "node:path";
 import type { BrowserContext, Locator, Page, WebSocket } from "@playwright/test";
 import { testFixture } from "../../src/fixtures";
 import { expect, test } from "./fixtures";
+import { api } from "./api";
+import { focusByTab } from "./keyboard";
 import { layoutOf } from "./layout";
 import { openScene } from "./navigation";
 import { saveScene } from "./scene-controls";
-import { settingsPath, type E2ESession } from "./session";
-
-const origin = `http://localhost:${process.env.E2E_PORT ?? 22175}`;
+import { openSettingsPage } from "./session";
 
 interface StoredAlert { id: number; record_id: string; name: string; revision: number; places: Array<{ overlay: string; on: boolean }> }
 interface RuleAction { type?: string; alert_id?: number }
@@ -17,21 +17,8 @@ interface StoredRule {
   always_actions?: RuleAction[]; choices?: Array<{ actions?: RuleAction[] }>;
 }
 
-const api = <T>(page: Page, method: string, path: string, body: unknown = {}): Promise<T> => page.evaluate(async ([method, path, body]) => {
-  const response = await fetch(`/api/c/4567${path}`, { method,
-    ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body }) });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`${method} ${path}: ${String(response.status)} ${text}`);
-  return text ? JSON.parse(text) as unknown : null;
-}, [method, path, JSON.stringify(body)] as const) as Promise<T>;
-
 async function openReal(page: Page): Promise<void> {
-  const response = await page.context().request.post("/__test/session", { headers: { origin } });
-  expect(response.ok()).toBeTruthy();
-  const cookie = response.headers()["set-cookie"]!.split(";", 1)[0]!;
-  await page.context().addCookies([{ name: "__Host-aw_session", value: cookie.slice(cookie.indexOf("=") + 1),
-    url: origin.replace("http:", "https:"), secure: true, httpOnly: true, sameSite: "Lax" }]);
-  await page.goto(settingsPath(JSON.parse(await response.text()) as E2ESession));
+  await openSettingsPage(page);
   await openScene(page);
   await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
   await page.evaluate(async () => { await document.fonts.ready; });
@@ -241,6 +228,72 @@ test("Karte mit Auslöser bleibt bis zum Speichern aus, wird danach Regel und f�
     await dialog(page).getByRole("button", { name: "Anlegen" }).click();
     await expect(dialog(page)).toHaveCount(0);
     await capture(page, "szene-banner");
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try { await removeCreated(page, before); }
+    catch (error) {
+      if (failed) console.error("Aufräumen fehlgeschlagen.", error);
+      else { cleanupFailed = true; cleanupError = error; }
+    }
+  }
+  if (cleanupFailed) throw cleanupError;
+});
+
+test("mit Tasten: Auge aus speichert keine Regel; Auge an legt genau eine an", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  await openReal(page);
+  const before = await alertsOf(page);
+  const beforeRules = await rulesOf(page);
+  let failed = false;
+  let cleanupFailed = false;
+  let cleanupError: unknown;
+  try {
+    await focusByTab(page, addButton(page));
+    await page.keyboard.press("Enter");
+    const addWindow = dialog(page);
+    const alertEntry = alertKind(page);
+    await focusByTab(page, alertEntry);
+    await page.keyboard.press("Enter");
+    const form = addWindow.locator("[data-scene-new-alert]");
+    const name = form.getByLabel("Name");
+    await expect(name).toBeFocused();
+    await page.keyboard.type("Szenen Alert Auge");
+    const trigger = form.getByLabel("Ausgelöst durch");
+    await focusByTab(page, trigger);
+    await page.keyboard.press("ArrowDown");
+    await expect(trigger).toHaveValue("channel.raid");
+    const create = form.getByRole("button", { name: "Anlegen" });
+    await focusByTab(page, create);
+    await page.keyboard.press("Enter");
+    await expect(addWindow).toHaveCount(0);
+
+    const created = (await alertsOf(page)).find(({ name: alertName }) => alertName === "Szenen Alert Auge");
+    expect(created).toBeDefined();
+    const row = alertRow(page, created!.id);
+    await expect(row).toHaveAttribute("aria-current", "true");
+    await focusByTab(page, row);
+    await page.keyboard.press("Space");
+    await expect(row).toHaveAttribute("data-state", "off");
+    await focusByTab(page, page.locator("[data-page-save]"));
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-page-save]")).toBeHidden();
+    expect((await alertsOf(page)).find(({ id }) => id === created!.id)?.places)
+      .toContainEqual(expect.objectContaining({ overlay: "main", on: false }));
+    expect(await rulesOf(page)).toEqual(beforeRules);
+
+    await focusByTab(page, row);
+    await page.keyboard.press("Space");
+    await expect(row).not.toHaveAttribute("data-state");
+    await focusByTab(page, page.locator("[data-page-save]"));
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-page-save]")).toBeHidden();
+    const createdRules = (await rulesOf(page)).filter((rule) => referencesAlert(rule, created!.id));
+    expect(createdRules).toHaveLength(1);
+    expect(createdRules[0]).toMatchObject({ event_type: "channel.raid", name: "Bei Raid" });
+    expect((await alertsOf(page)).find(({ id }) => id === created!.id)?.places)
+      .toContainEqual(expect.objectContaining({ overlay: "main", on: true }));
   } catch (error) {
     failed = true;
     throw error;

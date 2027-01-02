@@ -11,8 +11,9 @@ Das Dashboard unter `/settings/<channel_id>` hat acht Orte: **Live** (Pult, Erei
 ![Regel als Satz mit Bedingungen und Anteilen](docs/screenshots/03-regel.jpg)
 ![Alert-Editor mit Ebenen, Bühne und Zeitleiste](docs/screenshots/04-alert-editor.jpg)
 ![Szene mit Alerts und Widgets, rechts Platz und Inhalt des gewählten Sponsor-Banners](docs/screenshots/05-szene.jpg)
-![Fenster „Hinzufügen“: Vorhandenes in die Szene holen oder ein Widget neu anlegen](docs/screenshots/06-szene-hinzufuegen.jpg)
-![Widgets: links die Liste, rechts ein Sponsor-Banner mit Vorschau und Einträgen](docs/screenshots/07-widgets.jpg)
+![Fenster „Hinzufügen“: Vorhandenes holen, ein Widget als Kopie anlegen oder einen Alert starten](docs/screenshots/06-szene-hinzufuegen.jpg)
+![Formular für einen neuen Alert mit Vorlage und Auslöser](docs/screenshots/07-neuer-alert.jpg)
+![Widgets: links die Liste, rechts ein Sponsor-Banner mit Vorschau und Einträgen](docs/screenshots/08-widgets.jpg)
 
 ## Architektur im Überblick
 
@@ -103,15 +104,15 @@ Ein Alert spielt je Ereignis zufällig ein Video, Bild oder GIF aus seiner Medie
 
 ## Szenen und OBS
 
-Eine Szene ist eine Overlay-Seite mit eigener Adresse und Größe. Die erste gibt es immer; weitere legst du unter **Szenen** an, leer oder als Kopie, etwa für Hochkant oder eine Ecke nur für Widgets. Je Szene ist eingestellt, welche Alerts und Widgets dort liegen, was davon an ist und wo alles steht; Topfi liegt in genau einer. Ein neuer Alert oder ein neues Widget liegt noch in keiner Szene: Öffne die Szene, hol es über „Hinzufügen“ hinein und speichere. Dort legst du Widgets auch neu an und stellst ihren Inhalt ein; er gilt in allen Szenen, in denen das Widget liegt. Die Adresse steht in der Liste und in den Einstellungen der Szene unter „URL kopieren“.
+Eine Szene ist eine Overlay-Seite mit eigener Adresse und Größe. Die erste gibt es immer; weitere legst du unter **Szenen** an, leer oder als Kopie, etwa für Hochkant oder eine Ecke nur für Widgets. Je Szene ist eingestellt, welche Alerts und Widgets dort liegen, was davon an ist und wo alles steht; Topfi liegt in genau einer. Unter **Szenen › Hinzufügen** kannst du vorhandene Alerts und Widgets holen oder ein Widget neu anlegen. Ein Widget, das auch in einer anderen Szene liegt, kannst du als Kopie holen. Ein neuer Alert entsteht dort mit der Vorlage „Banner“ oder „Karte“ und optional einem Auslöser; beide Vorlagen haben einen eigenen Rahmen. Die Regel entsteht erst mit „Speichern“. Bis dahin spielt bei diesem Ereignis weiter der bisherige Alert. Ohne Auslöser spielt der neue Alert nie. Nach „Verwerfen“ bleibt ein neuer Alert unter **Alerts**, und eine Widget-Kopie bleibt unter **Widgets**. Den Inhalt eines Widgets stellst du in der Szene ein; er gilt in allen Szenen, in denen das Widget liegt. Die Adresse steht in der Liste und in den Einstellungen der Szene unter „URL kopieren“.
 
-Änderungen an einer Szene (ein- und ausschalten, verschieben, hinzufügen, entfernen, Größe, Inhalt eines Widgets) wirken erst mit „Speichern“, alle zusammen: Du kannst bei laufendem Stream in Ruhe umbauen. „Verwerfen“ stellt alles zurück. Im Pult schaltet ein Widget weiter sofort.
+Änderungen an einer Szene (ein- und ausschalten, verschieben, hinzufügen, entfernen, Größe, Inhalt eines Widgets) wirken erst mit „Speichern“, alle zusammen: Du kannst bei laufendem Stream in Ruhe umbauen. „Verwerfen“ stellt den Szenenentwurf zurück. Ein neu angelegter Alert oder eine Widget-Kopie bleibt dann in der jeweiligen Bibliothek; das Original eines kopierten Widgets bleibt in der Szene. Im Pult schaltet ein Widget weiter sofort.
 
 **Fremde Seite:** Unter **Widgets** wird die `https`-Adresse eines Dienstes zum Widget, das du je Szene platzierst, ein- und ausblendest. Die Adresse zeigt Alertwerk nach dem Speichern nicht mehr, und sie steht weder im Export noch im Verlauf. In OBS darf die Browserquelle dafür keine höheren Seitenberechtigungen haben als „Lesezugriff auf OBS-Statusinformation“ (die Voreinstellung).
 
 In OBS bekommt jede Szene eine eigene Browserquelle in ihrer Größe, mit „Audio über OBS steuern“. Ohne den Haken ist der Ton je offener Szene einmal zu hören; mit ihm hörst du Alerts selbst nur über „Erweiterte Audioeigenschaften“ › „Monitor und Ausgabe“. Liegen zwei Szenen mit demselben Alert übereinander, siehst und hörst du ihn doppelt. „Neue Adresse“ (Besitzer und Super-Admins) macht die alte sofort ungültig.
 
-Ob für eine Szene gerade eine Seite offen ist, zeigen die Liste und **Kanal › Verbindung**; dort liegt auch der Goal-Link. Die Kopfzeile warnt erst, wenn keine Szene verbunden ist. Ein Alert, der in keiner Szene an ist, ist in der Galerie, im Alert-Editor, im Regel-Editor und, wenn eine Regel ihn nutzt, im Pult so markiert.
+Ob für eine Szene gerade eine Seite offen ist, zeigen die Liste und **Kanal › Verbindung**; dort liegt auch der Goal-Link. Die Kopfzeile warnt erst, wenn keine Szene verbunden ist. Ist eine neue Regel aus der Szene ausstehend und die Szene nicht in OBS geöffnet, sagen die rechte Spalte und die Live-Rückfrage, dass der Alert nicht zu sehen ist. Die Regel bleibt aktiv und verdrängt „Sonst“; das Ereignis verfällt solange mit `scene_closed`. Ein Alert, der in keiner Szene an ist, ist in der Galerie, im Alert-Editor, im Regel-Editor und, wenn eine Regel ihn nutzt, im Pult so markiert.
 
 ## Aktionen, Zielleiste und OBS
 

@@ -39,7 +39,7 @@ export function SceneNewAlertForm({ pending, problem, rules, pendingRules, onBac
   const selectedRuleIsFull = eventType !== "" && rules !== undefined && ruleCount(eventType) >= RULE_LIMIT;
   const selectedTrigger = sceneAlertTriggers.find((trigger) => trigger.eventType === eventType)?.label;
   const help = eventType && selectedTrigger
-    ? `Legt mit „Speichern“ die Regel „Bei ${selectedTrigger}“ an. Sie gilt für jeden ${selectedTrigger}, den keine Regel darüber fängt; bis dahin spielt dein bisheriger Alert.`
+    ? `Legt mit „Speichern“ die Regel „Bei ${selectedTrigger}“ an. Sie gilt für „${selectedTrigger}“, wenn keine Regel darüber fängt; bis dahin spielt dein bisheriger Alert.`
       + (eventType === "channel.subscription.gift" && hasGiftSubRules
         ? " Verschenkte Subs werden auch vor Sub-Regeln geprüft, die dafür gelten." : "")
     : "Ohne Auslöser spielt er nie. Du kannst ihn später unter „Regeln“ wählen.";

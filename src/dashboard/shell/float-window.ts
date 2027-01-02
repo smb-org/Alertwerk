@@ -46,7 +46,7 @@ export function markMore(list: HTMLElement): void {
 
 /** Tab und Umschalt+Tab bleiben im Fenster. */
 export function wrapTab(event: KeyboardEvent, root: HTMLElement): void {
-  const all = [...root.querySelectorAll<HTMLElement>("button,input,a[href]")]
+  const all = [...root.querySelectorAll<HTMLElement>("button,input,select,textarea,a[href]")]
     .filter((item) => item.tabIndex >= 0 && item.closest("[hidden]") === null);
   const edge = event.shiftKey ? all[0] : all.at(-1);
   const at = event.target as HTMLElement;

@@ -133,7 +133,7 @@ describe("neuer Alert aus einer Szene", () => {
     await waitFor(() => expect(editor.edits!.draft.alerts[result.alert.record_id]).toBeUndefined());
 
     expect(editor.edits!.isDirty).toBe(true);
-    expect(getDraftSnapshot().get("scene")?.liveNote).toContain("Danach spielt „Neuer Alert“ bei jedem Raid");
+    expect(getDraftSnapshot().get("scene")?.liveNote).toContain("Danach spielt „Neuer Alert“ bei „Raid“, wenn keine Regel darüber fängt.");
     expect(getDraftSnapshot().get("scene")?.liveNote).toContain("IRL ist gerade nicht in OBS geöffnet.");
     await save();
     expect(confirmLive).toHaveBeenLastCalledWith("save", expect.stringContaining("Solange das so ist, ist der Alert nicht zu sehen."));

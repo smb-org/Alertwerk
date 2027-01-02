@@ -118,6 +118,8 @@ export function SceneAddDialog({ sceneName, start, stock, pending, copyPending, 
     } else if (event.key === "Tab") {
       wrapTab(event, dialog.current!);
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      // Im Formular gehören die Pfeiltasten dem Feld, etwa der Auswahl des Auslösers.
+      if (at.closest("[data-scene-new-alert]")) return;
       const found = items();
       const index = found.findIndex((item) => item === at);
       const next = event.key === "ArrowDown" ? found[index + 1] : index > 0 ? found[index - 1] : search.current;
@@ -231,7 +233,8 @@ function Kind({ entry: { kind, name, detail, blocked, existing }, pending, itemR
   const isOff = pending !== null || blocked !== null;
   return <button ref={itemRef} type="button" className="scene-add-item" data-item data-add-kind={kind} aria-disabled={isOff || undefined}
     {...onceClicked(() => { if (isOff) return; if (existing) onPick(existing); else onCreate(kind); })}>
-    <SceneIcon icon={kind === "alert" ? { type: "alert" } : { type: "widget", kind }} />
+    {kind === "alert" ? <span className="ev-icon"><Icon name="alerts" size={18} /></span>
+      : <SceneIcon icon={{ type: "widget", kind }} />}
     <span><strong>{name}</strong><small title={shown}>{shown}</small></span>
   </button>;
 }

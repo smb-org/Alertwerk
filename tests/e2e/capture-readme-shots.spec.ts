@@ -258,7 +258,8 @@ test("captures the README images", async ({ page, context }) => {
     widgets: [widgetAt(hotWords, 78, 6, 20), widgetAt(sponsor, 2, 6, 24)]
   });
   await putContent(page, chatting.key, {
-    alerts: [place(alerts.gift, 25, 8, 50), place(alerts.shoutout, 25, 40, 50)]
+    alerts: [place(alerts.gift, 25, 8, 50), place(alerts.shoutout, 25, 40, 50)],
+    widgets: [widgetAt(sponsor, 70, 5, 24)]
   });
 
   const { links } = await created<{ links: { overlay: string } }>(page, "/links", undefined, "GET");
@@ -313,21 +314,31 @@ test("captures the README images", async ({ page, context }) => {
   await page.goto(settings);
   await openScene(page);
   await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
-  await page.locator(".scene-list-row[data-target-id]").filter({ hasText: "Sponsor-Banner" })
-    .locator(".scene-list-title").click();
+  const sponsorRow = page.locator(".scene-list-row[data-target-id]").filter({ hasText: "Sponsor-Banner" });
+  await sponsorRow.locator(".scene-list-title").click();
   // Rechts steht der Inhalt des Widgets, samt Feldern.
   await expect(page.locator("[data-scene-content]")).toBeVisible();
   await settle(page);
   await shot(page, "05-szene");
 
-  await page.locator("[data-scene-list] [data-scene-add]").click();
+  const add = page.locator("[data-scene-list] [data-scene-add]");
+  await add.click();
   await expect(page.getByRole("dialog").locator("[data-add-target]").first()).toBeVisible();
   await page.waitForTimeout(800);
   await shot(page, "06-szene-hinzufuegen");
   await page.keyboard.press("Escape");
 
+  await add.click();
+  const dialog = page.getByRole("dialog");
+  const newAlert = dialog.locator('[data-add-kind="alert"]');
+  await newAlert.click();
+  await expect(dialog.getByRole("heading", { name: "Neuer Alert" })).toBeVisible();
+  await settle(page);
+  await shot(page, "07-neuer-alert");
+  await page.keyboard.press("Escape");
+
   await openView(page, "widgets");
   await page.locator('[data-panel="widgets"]').getByText("Sponsor-Banner", { exact: true }).first().click();
   await settle(page);
-  await shot(page, "07-widgets", true);
+  await shot(page, "08-widgets", true);
 });

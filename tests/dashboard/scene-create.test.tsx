@@ -114,7 +114,15 @@ describe("Neu anlegen", () => {
     await open();
     fireEvent.click(kind("alert"));
     fireEvent.change(alertTrigger(), { target: { value: "channel.subscription.gift" } });
+    expect(screen.getByRole("dialog")).toHaveTextContent("Sie gilt für „Verschenkte Subs“, wenn keine Regel darüber fängt;");
     expect(screen.getByRole("dialog")).toHaveTextContent("Verschenkte Subs werden auch vor Sub-Regeln geprüft, die dafür gelten.");
+  });
+
+  it("setzt den Auslösernamen ohne falsche Beugung in die Hilfezeile", async () => {
+    await open();
+    fireEvent.click(kind("alert"));
+    fireEvent.change(alertTrigger(), { target: { value: "channel.follow" } });
+    expect(screen.getByRole("dialog")).toHaveTextContent("Sie gilt für „Neuer Follower“, wenn keine Regel darüber fängt;");
   });
 
   it("erlaubt bis zu hundert Regeln derselben Art und zählt den ausstehenden Auslöser dazu", async () => {
@@ -154,7 +162,7 @@ describe("Neu anlegen", () => {
     fireEvent.click(kind("alert"));
     fireEvent.change(alertName(), { target: { value: "Geburtstag" } });
     fireEvent.change(alertTrigger(), { target: { value: "channel.raid" } });
-    expect(screen.getByRole("dialog")).toHaveTextContent("Legt mit „Speichern“ die Regel „Bei Raid“ an. Sie gilt für jeden Raid, den keine Regel darüber fängt; bis dahin spielt dein bisheriger Alert.");
+    expect(screen.getByRole("dialog")).toHaveTextContent("Legt mit „Speichern“ die Regel „Bei Raid“ an. Sie gilt für „Raid“, wenn keine Regel darüber fängt; bis dahin spielt dein bisheriger Alert.");
     fireEvent.click(inDialog().getByRole("button", { name: "Anlegen" }));
     await waitFor(() => expect(dialog()).toBeNull());
     expect(alertPosts()).toHaveLength(1);

@@ -402,7 +402,6 @@ html:has(.scene-add-window){overflow:hidden}
 .scene-add-columns>section[hidden]{display:none}
 .scene-add-columns h3{margin:0;font-size:14px;font-weight:700;letter-spacing:0;line-height:18px;text-transform:none}
 .scene-add-new{margin-left:16px;padding-left:16px;border-left:1px solid var(--color-float-rule)}
-.scene-add-new>p{margin:0;color:var(--color-muted);font-size:13px;line-height:18px}
 .scene-new-alert{display:grid;align-content:start;gap:8px;min-width:0}
 .scene-new-alert>h3{margin:0;font-size:14px;font-weight:700;line-height:18px}
 .scene-new-alert-field{display:grid;gap:4px;min-width:0;color:var(--color-muted);font-size:12px;font-weight:600;line-height:16px}

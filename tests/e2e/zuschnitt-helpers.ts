@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
+import { call } from "./api";
 import { createStandardAlertDocument } from "../../src/composition-presets";
 import type { AlertDocument, VideoLayer } from "../../src/shared/types";
 import { rangeMedia, recordWebm } from "./recorded-video";
@@ -63,18 +64,7 @@ export function registerZuschnittHooks(): void {
   });
 }
 
-interface ApiResult<T> { status: number; body: T }
-
-export function call<T>(page: Page, method: string, path: string, body?: unknown): Promise<ApiResult<T>> {
-  return page.evaluate(async ({ method, url, body }) => {
-    const response = await fetch(url, { method, ...(body === undefined ? {} :
-      { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
-    const text = await response.text();
-    let parsed: unknown = text;
-    try { parsed = JSON.parse(text); } catch { /* kein JSON */ }
-    return { status: response.status, body: parsed };
-  }, { method, url: `${api}${path}`, body }) as Promise<ApiResult<T>>;
-}
+export { call } from "./api";
 
 export async function uploadMedia(page: Page, name: string, type: string, bytes: Buffer, durationMs?: number):
   Promise<{ id: number; url: string }> {

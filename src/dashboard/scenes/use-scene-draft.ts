@@ -167,7 +167,7 @@ export function sceneLiveNote(draft: SceneDraft, saved: SceneData, status: Conne
   statusUnknown: boolean): string | undefined {
   const notes = [contentElsewhereText(contentElsewhere(draft, saved), saved.scenes),
     ...Object.values(draft.pendingRules).filter(({ isResting }) => !isResting).map(({ alert_name, event_type }) =>
-      `Danach spielt „${alert_name}“ bei jedem ${eventLabels[event_type]}, den keine Regel darüber fängt.`)];
+      `Danach spielt „${alert_name}“ bei „${eventLabels[event_type]}“, wenn keine Regel darüber fängt.`)];
   const scene = saved.scenes?.find(({ key }) => key === draft.scene);
   if (scene && connectionOf(scene, status, statusUnknown) === "closed" && activePendingSceneRules(draft).length > 0) {
     notes.push(`${scene.name} ist gerade nicht in OBS geöffnet. Solange das so ist, ist der Alert nicht zu sehen.`);

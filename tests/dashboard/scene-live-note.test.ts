@@ -25,4 +25,11 @@ describe("Hinweis zur offenen OBS-Szene", () => {
   it("zeigt keinen Hinweis, solange der Verbindungsstand unbekannt ist", () => {
     expect(sceneLiveNote(draft, saved, undefined, true)).not.toContain("nicht in OBS geöffnet");
   });
+
+  it("setzt auch Namen wie Neuer Follower und Verschenkte Subs ohne falsche Beugung ein", () => {
+    const follow = addPendingSceneRule(emptyDraft("main"), { ...rule, event_type: "channel.follow" }, "Alert");
+    const gift = addPendingSceneRule(emptyDraft("main"), { ...rule, event_type: "channel.subscription.gift" }, "Alert");
+    expect(sceneLiveNote(follow, saved, undefined, false)).toContain("bei „Neuer Follower“, wenn keine Regel darüber fängt.");
+    expect(sceneLiveNote(gift, saved, undefined, false)).toContain("bei „Verschenkte Subs“, wenn keine Regel darüber fängt.");
+  });
 });

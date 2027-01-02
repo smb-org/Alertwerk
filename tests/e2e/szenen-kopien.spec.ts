@@ -6,21 +6,14 @@ import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared
 import { defaultWebPageSettings } from "../../src/shared/web-page";
 import type { OverlayInfo } from "../../src/shared/overlays";
 import { expect, test } from "./fixtures";
+import { api } from "./api";
+import { focusByTab } from "./keyboard";
 import { openScene } from "./navigation";
 import { placeWidget, showWidget } from "./scene-content";
 import { saveScene } from "./scene-controls";
-import { settingsPath, type E2ESession } from "./session";
+import { openSettingsPage } from "./session";
 
-const origin = `http://localhost:${process.env.E2E_PORT ?? 22175}`;
 const MARK = "Szenenkopie";
-
-const api = <T>(page: Page, method: string, path: string, body: unknown = {}): Promise<T> => page.evaluate(async ([method, path, body]) => {
-  const response = await fetch(`/api/c/4567${path}`, { method,
-    ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body }) });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`${method} ${path}: ${String(response.status)} ${text}`);
-  return text ? JSON.parse(text) as unknown : null;
-}, [method, path, JSON.stringify(body)] as const) as Promise<T>;
 
 const widgetsOf = async (page: Page) => (await api<{ widgets: WidgetView[] }>(page, "GET", "/widgets")).widgets;
 const scenesOf = async (page: Page) => (await api<{ overlays: OverlayInfo[] }>(page, "GET", "/overlays")).overlays;
@@ -56,12 +49,7 @@ async function removeOwn(page: Page): Promise<void> {
 }
 
 async function openReal(page: Page): Promise<void> {
-  const response = await page.context().request.post("/__test/session", { headers: { origin } });
-  expect(response.ok()).toBeTruthy();
-  const cookie = response.headers()["set-cookie"]!.split(";", 1)[0]!;
-  await page.context().addCookies([{ name: "__Host-aw_session", value: cookie.slice(cookie.indexOf("=") + 1),
-    url: origin.replace("http:", "https:"), secure: true, httpOnly: true, sameSite: "Lax" }]);
-  await page.goto(settingsPath(JSON.parse(await response.text()) as E2ESession));
+  await openSettingsPage(page);
   await openScene(page);
   await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
 }
@@ -178,6 +166,42 @@ test("Hier als Kopie übernimmt den Entwurf und lässt das Original nebenan unve
   expect(saved.find(({ id }) => id === clone.id)?.places.map(({ overlay }) => overlay)).toEqual([current.key]);
   await expect(shown(currentOverlay, clone.id)).toContainText("Neuer Text");
   await expect(shown(otherOverlay, original.id)).toContainText("Alter Text");
+});
+
+test("Hier als Kopie und Verwerfen: Das Original bleibt hier und die Kopie unter Widgets", async ({ page }) => {
+  await page.setViewportSize({ width: 1519, height: 739 });
+  const { current, other } = await prepareScenes(page);
+  const settings = { ...defaultTextImageSettings(), items: [entry("Alter Text")] };
+  const original = await addWidget(page, "text_image", "Tastatur Banner", settings);
+  for (const key of [current.key, other.key]) {
+    await placeWidget(page, key, original.id, { x: 10, y: 20, sw: 30 });
+    await showWidget(page, key, original.id, true);
+  }
+  await page.reload();
+  await openScene(page);
+  await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
+
+  const originalRow = rowOf(page, original);
+  await focusByTab(page, originalRow);
+  await page.keyboard.press("Enter");
+  await expect(originalRow).toHaveAttribute("aria-current", "true");
+  const hereCopy = contentOf(page).getByRole("button", { name: "Hier als Kopie" });
+  await focusByTab(page, hereCopy);
+  await page.keyboard.press("Enter");
+
+  const clone = await waitWidgetNamed(page, `${original.name} (Kopie)`);
+  await expect(rowOf(page, clone)).toHaveAttribute("aria-current", "true");
+  const discard = page.locator("[data-page-discard]");
+  await focusByTab(page, discard);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-page-save]")).toBeHidden();
+  await expect(page.locator("[data-toast]")).toContainText(`„${clone.name}“ bleibt unter „Widgets“.`);
+
+  const saved = await widgetsOf(page);
+  expect(saved.find(({ id }) => id === original.id)?.places.map(({ overlay }) => overlay)).toEqual([current.key, other.key]);
+  expect(saved.find(({ id }) => id === original.id)?.settings).toEqual(settings);
+  expect(saved.find(({ id }) => id === clone.id)?.places).toEqual([]);
+  expect(saved.find(({ id }) => id === clone.id)?.settings).toEqual(settings);
 });
 
 test("Fremde Seiten bleiben beim Kopieren leer und zeigen nur ihren Host", async ({ page, context }) => {

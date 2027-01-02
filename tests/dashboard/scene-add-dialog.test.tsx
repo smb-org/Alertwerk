@@ -85,6 +85,8 @@ describe("Fenster", () => {
     expect(screen.getByRole("dialog")).not.toHaveTextContent("Neue Widgets legst du unter „Widgets“ an.");
     expect(inDialog().getByRole("group", { name: "Widgets neu anlegen" })).toBeInTheDocument();
     expect(inDialog().getByRole("button", { name: /Alert\s+Mit Vorlage und Auslöser/u })).toBeInTheDocument();
+    const alertEntry = document.querySelector('[data-add-kind="alert"] .ev-icon svg');
+    expect(alertEntry?.querySelector("rect")).not.toBeNull();
     expect(screen.getByRole("dialog")).not.toHaveTextContent("Neue Alerts legst du unter „Alerts“ an.");
     expect(screen.getByRole("dialog")).toHaveTextContent("In der Szene gilt alles erst mit „Speichern“.");
     expect(itemNames()).toEqual(["Topfi", "Wortliste", "Sub"]);

@@ -1,17 +1,17 @@
 import type { Locator, Page } from "@playwright/test";
 import { widgetKindInfo, type WidgetKind, type WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
+import { api } from "./api";
+import { focusByTab } from "./keyboard";
 import { layoutOf } from "./layout";
 import { openScene } from "./navigation";
 import { saveScene } from "./scene-controls";
-import { settingsPath, type E2ESession } from "./session";
+import { openSettingsPage } from "./session";
 
 /*
  * Das Fenster „Hinzufügen“, gemessen und bedient. Was in welcher Szene liegt, steht meist nur in den Antworten: Der
  * Testkanal gehört auch den anderen Specs. Nur „Neu anlegen“ schreibt wirklich und räumt danach auf.
  */
-
-const origin = `http://localhost:${process.env.E2E_PORT ?? 22175}`;
 
 type Where = "main" | "irl" | "pause";
 const widgetsHere: Array<[string, WidgetKind, boolean]> = [["Hot Words", "hot_words", true], ["Sponsor-Banner", "text_image", true],
@@ -31,11 +31,6 @@ const many = { widgets: Array.from({ length: 16 }, (_, index): [string, Where[]]
 interface Filling { missing?: typeof few; isEmpty?: boolean; crowd?: number }
 
 async function openFilled(page: Page, { missing = few, isEmpty = false, crowd = alertsHere.length }: Filling = {}): Promise<void> {
-  const response = await page.context().request.post("/__test/session", { headers: { origin } });
-  expect(response.ok()).toBeTruthy();
-  const cookie = response.headers()["set-cookie"]!.split(";", 1)[0]!;
-  await page.context().addCookies([{ name: "__Host-aw_session", value: cookie.slice(cookie.indexOf("=") + 1),
-    url: origin.replace("http:", "https:"), secure: true, httpOnly: true, sameSite: "Lax" }]);
   const answer = (path: string, change: (data: never) => unknown) => page.route(`**/api/c/4567${path}`, async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     const real = await route.fetch();
@@ -71,7 +66,7 @@ async function openFilled(page: Page, { missing = few, isEmpty = false, crowd = 
   });
   await answer("/config", (data: { config: object }) => ({ ...data, config: { ...data.config, scene_bg: { kind: "checker" },
     alert_box: { preset: "16:9", w: 1920, h: 1080 } } }));
-  await page.goto(settingsPath(JSON.parse(await response.text()) as E2ESession));
+  await openSettingsPage(page);
   await openScene(page);
   await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
   await page.evaluate(async () => { await document.fonts.ready; });
@@ -304,11 +299,7 @@ async function press(page: Page, key: string): Promise<void> {
 
 /** Tabulatortaste, bis das Ziel den Fokus hat. */
 async function tabTo(page: Page, target: Locator, key: "Tab" | "Shift+Tab" = "Tab"): Promise<void> {
-  for (let step = 0; step < 80; step += 1) {
-    await press(page, key);
-    if (await target.evaluate((element) => element === document.activeElement)) return;
-  }
-  throw new Error("Das Ziel ist mit der Tabulatortaste nicht zu erreichen.");
+  await focusByTab(page, target, key, (pressed) => press(page, pressed));
 }
 
 test("with keys alone: add, place, switch off, remove, bring back, test and save", async ({ page }) => {
@@ -448,22 +439,10 @@ for (const [width, height] of [[1519, 739], [390, 844]] as const) {
 
 /* „Neu anlegen“ mit dem echten Server. */
 
-const api = <T>(page: Page, method: string, path: string, body: unknown = {}): Promise<T> => page.evaluate(async ([method, path, body]) => {
-  const response = await fetch(`/api/c/4567${path}`, { method,
-    ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body }) });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
-  return text ? JSON.parse(text) : null;
-}, [method, path, JSON.stringify(body)] as const) as Promise<T>;
 const widgetsOf = async (page: Page) => (await api<{ widgets: WidgetView[] }>(page, "GET", "/widgets")).widgets;
 
 async function openReal(page: Page): Promise<void> {
-  const response = await page.context().request.post("/__test/session", { headers: { origin } });
-  expect(response.ok()).toBeTruthy();
-  const cookie = response.headers()["set-cookie"]!.split(";", 1)[0]!;
-  await page.context().addCookies([{ name: "__Host-aw_session", value: cookie.slice(cookie.indexOf("=") + 1),
-    url: origin.replace("http:", "https:"), secure: true, httpOnly: true, sameSite: "Lax" }]);
-  await page.goto(settingsPath(JSON.parse(await response.text()) as E2ESession));
+  await openSettingsPage(page);
   await openScene(page);
   await expect(page.locator("[data-scene-placement-ready]")).toHaveAttribute("data-scene-placement-ready", "true");
 }
