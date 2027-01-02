@@ -1,6 +1,7 @@
 /** Abfrage und Schreibwege der Widgets für Seite, Pult und Szene. */
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { widgetKindInfo, type WidgetPlace, type WidgetView } from "../../shared/widgets";
+import { uniqueWidgetCopyName } from "../../composition-editor-utils";
 import { ApiError, request } from "../data/api";
 import { keys } from "../data/keys";
 import { useWrite } from "../data/writes";
@@ -21,6 +22,8 @@ interface WidgetIdentity {
 }
 
 type WidgetSave = WidgetIdentity & { name?: string; settings?: Record<string, unknown>; address?: string };
+type WidgetCopy = { sourceName: string; retryName?: string; copy_of: string; expected_content_print: string;
+  expected_address_revision: number | null; requireFreshSource?: boolean; onSend?: (name: string) => void; answerWithin?: number };
 
 /** Was Einblenden und Ausblenden schalten, in allen Szenen, in denen das Widget liegt. */
 interface WidgetSwitchTarget {
@@ -120,6 +123,31 @@ export function useWidgetWrites(channelId: string, { onCreateError, createdReloa
     onSaved: (saved) => adoptSavedWidget(queryClient, channelId, saved),
     fn: ({ id, ...body }) => send(`/${String(id)}`, "PUT", body)
   });
+  const copyWidget = useWrite<WidgetCopy, unknown>({
+    ...shared,
+    ask: false,
+    onError: onCreateError,
+    onSaved: (created) => {
+      if (!isWholeWidget(created)) return;
+      queryClient.setQueryData<WidgetView[]>(keys.widgets(channelId), (current) =>
+        current?.some(({ id }) => id === created.id) === false ? [...current, created] : current);
+    },
+    reloadWithin: createdReloadMs === undefined ? undefined : (created, variables) =>
+      isWholeWidget(created) && !variables.requireFreshSource ? 0 : createdReloadMs,
+    fn: async ({ onSend, answerWithin, ...body }) => {
+      const deadline = new AbortController();
+      const timer = answerWithin === undefined ? undefined : setTimeout(() => deadline.abort(), answerWithin);
+      try {
+        const names = new Set((await readWidgets(channelId, deadline.signal)).map(({ name }) => name));
+        const name = body.retryName ?? uniqueWidgetCopyName(body.sourceName, [...names]);
+        onSend?.(name);
+        return await send("", "POST", { copy_of: body.copy_of, expected_content_print: body.expected_content_print,
+          expected_address_revision: body.expected_address_revision, name }, deadline.signal);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  });
   const deleteWidget = useWrite<WidgetIdentity, null>({
     ...shared,
     ask: "delete",
@@ -151,7 +179,7 @@ export function useWidgetWrites(channelId: string, { onCreateError, createdReloa
     }
   });
 
-  return { createWidget, saveWidget, deleteWidget, showWidget, hideWidget, retryChat };
+  return { createWidget, copyWidget, saveWidget, deleteWidget, showWidget, hideWidget, retryChat };
 }
 
 /** Ob eine Antwort alles enthält, was Liste und Szene von einem Widget brauchen. */

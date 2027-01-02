@@ -1323,8 +1323,7 @@ describe("Szenenansicht", () => {
     await waitFor(() => expect(undo).toBeEnabled());
     fireEvent.click(undo);
     expect(name).toHaveValue("Raid");
-    fireEvent.click(screen.getByRole("button", { name: "Galerie" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Szene" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zurück zu Erste Szene" }));
     await waitFor(() => expect(screen.getByLabelText("Raid X %")).toHaveValue(18));
     expect(app.latestAlert.doc.frame?.x).toBe(18);
   });

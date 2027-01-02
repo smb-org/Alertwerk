@@ -122,7 +122,7 @@ export function useSceneDrag({ stageRef, sceneSize, alerts, widgets, positions, 
       if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 3) {
         drag.moved = true;
         try { drag.captureElement.setPointerCapture(event.pointerId); }
-        catch { /* Pointer capture is optional in test environments. */ }
+        catch { /* In Tests ist Pointer Capture nicht immer verfügbar. */ }
         event.preventDefault();
         if (drag.picksOnMove !== null) onSelect(drag.picksOnMove);
       }

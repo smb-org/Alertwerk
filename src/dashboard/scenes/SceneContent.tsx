@@ -43,16 +43,28 @@ interface SceneContentProps {
   onKeep: () => void;
   onTake: () => void;
   onOpenWidget: (id: number) => void;
+  canCopy: boolean;
+  copyBlocked: string | null;
+  copyPending: boolean;
+  onCopy: () => void;
 }
 
 export function SceneContent(props: SceneContentProps) {
-  const { widget, sceneKey, scenes, media, content, conflict, onKeep, onTake, onOpenWidget } = props;
+  const copyReasonId = useId();
+  const { widget, sceneKey, scenes, media, content, conflict, onKeep, onTake, onOpenWidget, canCopy, copyBlocked, copyPending, onCopy } = props;
   const elsewhere = widget.places.map(({ overlay }) => overlay).filter((key) => key !== sceneKey);
   const way = (label: string) =>
     <button type="button" className="scene-link" data-scene-open={widgetTarget(widget)} onClick={() => onOpenWidget(widget.id)}>{label}</button>;
 
   return <div className="scene-chosen-group scene-content" data-scene-content>
-    <h3>Inhalt</h3>
+    <div className="scene-content-head"><h3>Inhalt</h3>
+      {canCopy && <button type="button" className="scene-content-copy" aria-disabled={copyPending || copyBlocked !== null || undefined}
+        aria-describedby={copyBlocked ? copyReasonId : undefined} title={copyBlocked ?? undefined}
+        {...onceClicked(() => { if (!copyPending && copyBlocked === null) onCopy(); })}>
+        {copyPending ? "Kopie wird angelegt …" : "Hier als Kopie"}
+      </button>}
+      {canCopy && copyBlocked && <span id={copyReasonId} className="sr-only">{copyBlocked}</span>}
+    </div>
     <p className="scene-settings-note">{elsewhere.length === 0 ? ONLY_HERE_TEXT
       : <>Gilt überall, auch in <SceneNames keys={elsewhere} scenes={scenes} />.</>}</p>
     {conflict && <section className="scene-content-conflict" data-content-conflict aria-label="Inhalt nebenan geändert">

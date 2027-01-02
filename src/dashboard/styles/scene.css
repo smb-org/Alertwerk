@@ -134,6 +134,11 @@
 .scene-chosen .scene-values-fields{margin-top:0}
 /* Inhalt eines Widgets: die Felder von „Widgets“ in einer schmalen Spalte, darunter Gruppen von Rand zu Rand. */
 .scene-content.scene-content{justify-items:stretch}
+.scene-content-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.scene-content-copy{flex:0 0 auto;min-height:34px;padding:5px 9px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-raised);color:var(--color-ink);font-size:12px}
+.scene-content-copy:hover:not([aria-disabled=true]),.scene-content-copy:focus-visible{background:var(--color-float-hover)}
+.scene-content-copy:focus-visible{outline-offset:1px}
+.scene-content-copy[aria-disabled=true]{color:var(--color-muted);cursor:not-allowed}
 .scene-content-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;margin:0;padding:0;border:0}
 .scene-content-fields:disabled{opacity:.55}
 .scene-content .wg-form{grid-template-columns:minmax(0,1fr);gap:12px}
@@ -397,13 +402,34 @@ html:has(.scene-add-window){overflow:hidden}
 .scene-add-columns>section[hidden]{display:none}
 .scene-add-columns h3{margin:0;font-size:14px;font-weight:700;letter-spacing:0;line-height:18px;text-transform:none}
 .scene-add-new{margin-left:16px;padding-left:16px;border-left:1px solid var(--color-float-rule)}
-.scene-add-new>p{margin:0;color:var(--color-muted);font-size:13px;line-height:18px}
+.scene-new-alert:focus{outline:none}
+.scene-new-alert{display:grid;align-content:start;gap:8px;min-width:0}
+.scene-new-alert>h3{margin:0;font-size:14px;font-weight:700;line-height:18px}
+.scene-new-alert-field{display:grid;gap:4px;min-width:0;color:var(--color-muted);font-size:12px;font-weight:600;line-height:16px}
+.scene-new-alert-field input,.scene-new-alert-field select{box-sizing:border-box;width:100%;min-width:0;height:36px;min-height:36px;padding:0 10px;font-size:13px}
+.scene-new-alert-field select{padding-right:28px}
+.scene-new-alert-presets{gap:2px}
+.scene-new-alert-presets button{height:32px;min-height:32px;padding:0 10px;font-size:13px}
+.scene-new-alert-presets button[aria-pressed=true]{background:var(--color-ground);color:var(--color-ink)}
+.scene-new-alert-help,.scene-new-alert-error{margin:0;font-size:12px;line-height:16px}
+.scene-new-alert-help{color:var(--color-muted)}
+.scene-new-alert-error{color:var(--color-danger)}
+.scene-new-alert-name input[aria-invalid=true]{border-color:var(--color-danger)}
+.scene-new-alert-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-top:2px}
+.scene-new-alert-actions .scene-link{height:36px;min-height:36px}
+.scene-new-alert-actions .btn-primary{height:36px;min-height:36px;padding:0 14px;font-size:13px}
 .scene-add-problem{flex:none;margin:0;font-size:13px;line-height:18px}
 .scene-add-filter{margin-left:-4px}
 .scene-add-scroll{position:relative;flex:1;min-height:0;margin:0 -8px 0 -4px}
 .scene-add-list{position:relative;height:100%;padding:0 4px 2px 0;overflow-y:auto;scroll-padding-bottom:44px;scrollbar-width:thin;scrollbar-gutter:stable}
 .scene-add-group{margin:0;padding:8px 6px 2px;color:var(--color-muted);font-size:12px;font-weight:600}
 .scene-add-item{display:flex;align-items:center;gap:10px;box-sizing:border-box;width:100%;height:auto;min-height:44px;padding:4px 6px;border:0;border-radius:var(--r-ctl);background:transparent;text-align:left}
+.scene-add-row{display:flex;align-items:center;gap:5px}
+.scene-add-row>.scene-add-item{flex:1;min-width:0}
+.scene-add-copy{flex:0 0 auto;min-height:34px;padding:5px 8px;border:1px solid var(--color-line);border-radius:var(--r-ctl);background:var(--color-raised);color:var(--color-ink);font-size:12px;white-space:nowrap}
+.scene-add-copy:hover:not([aria-disabled=true]),.scene-add-copy:focus-visible{background:var(--color-float-hover)}
+.scene-add-copy:focus-visible{outline-offset:1px}
+.scene-add-copy[aria-disabled=true]{color:var(--color-muted);cursor:not-allowed}
 .scene-add-item:hover:not([aria-disabled=true]),.scene-add-item:focus-visible{background:var(--color-float-hover)}
 .scene-add-item:focus-visible{outline-offset:-2px}
 .scene-add-item>.ev-icon{justify-content:center;width:18px}
@@ -423,6 +449,9 @@ html:has(.scene-add-window){overflow:hidden}
   .scene-add-new{margin:0;padding:0;border:0}
   .scene-add-columns h3{display:none}
   .scene-add-search input,.scene-add-window .seg button{height:44px;min-height:44px}
+  .scene-new-alert>h3{display:block}
+  .scene-new-alert-field input,.scene-new-alert-field select,.scene-new-alert-actions :is(.scene-link,.btn-primary){height:44px;min-height:44px}
+  .scene-add-copy,.scene-content-copy{min-height:44px}
   .scene-add-body>.float-title{padding-right:44px}
 }
 /* Quer gehaltenes Telefon: Damit Treffer zu sehen sind, rücken die Teile zusammen. */

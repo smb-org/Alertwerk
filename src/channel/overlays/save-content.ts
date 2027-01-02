@@ -1,9 +1,12 @@
 import type { ChangeActor } from "../../shared/changes";
 import type { FieldChange, PlaceChange, SceneContent, SceneContentResult, TopfiContentChange } from "../../shared/overlays";
 import { DEFAULT_WIDGET_PLACE, isWidgetPlaceValue, WIDGET_LIMIT, WIDGET_PLACE_LIMIT } from "../../shared/widgets";
+import { followRuleNeeds, ruleNeeds, type RuleNeedsContext } from "../changes/chat-activation";
 import { changeElements, type SingleChange } from "../changes/element";
+import type { ReferenceLookup } from "../changes/lookup";
 import { ALERT_LIMIT, MAIN_OVERLAY } from "../constants";
 import { hasOnly, isRecord, numberInRange, parseJson } from "../helpers";
+import { writeNewRule } from "../rule-create";
 import { failure, invalid, type StoreFailure } from "../store-failure";
 import type { PreparedTopfi } from "../topfi";
 import type { WidgetContext } from "../widgets/context";
@@ -16,17 +19,24 @@ import type { OverlayPlace } from "./alert-places";
 import { planTopfiMove, topfiSettingsIn } from "./move-topfi";
 import { alertChange, alertRemoval, alertState, readAlertRows, writeAlertChange, type AlertChange } from "./place-alerts";
 import { readOverlay } from "./read";
+import { planSceneRules, ruleListProblems, type PlannedSceneRule } from "./scene-rules";
 import { sizeProblems, writeOverlaySize } from "./store";
 import { isTopfiPlaceValue, topfiEmbed, topfiEmbedAt, topfiOverlay, topfiPixels } from "./topfi";
 import { contentShapeProblems, namesContent, planWidgetContent } from "./widget-content";
 
 /*
  * Saves everything somebody changed in a scene: all of it or nothing, with one entry in the history and one message to each
- * page. What a request names it compares by value, not by revision: only who changed the same number is in its way. The
- * content of a widget is compared as a whole, see `widget-content.ts`.
+ * page. A rule that comes with it has an entry of its own, as if it had been created by itself. What a request names it
+ * compares by value, not by revision: only who changed the same number is in its way. The content of a widget is compared as
+ * a whole, see `widget-content.ts`.
  */
 
-export interface SaveContentContext extends WidgetContext {
+export interface SaveContentContext extends WidgetContext, RuleNeedsContext {
+  /** What a rule can point to. */
+  references(): ReferenceLookup;
+  /** A transaction that also sees to what the channel knows of its subs, for a change of its rules. */
+  applySubscriptionCoverageChange<T>(now: number, update: () => T): T;
+  invalidateRuleCache(): void;
   /** Raises the version of the Topfi settings; in the transaction that changes what the pages get. */
   bumpTopfiVersion(): void;
   /** Decrypts the credentials of Topfi, so that `notifyTopfi` has nothing to wait for; null if it cannot. */
@@ -61,6 +71,7 @@ interface ContentPlan {
   widgets: WidgetChange[];
   /** The new text for `topfi`. */
   topfi: string | null;
+  rules: PlannedSceneRule[];
   /** Whether the page of Topfi needs its config anew. */
   notifiesTopfi: boolean;
 }
@@ -88,12 +99,17 @@ export async function saveContent(ctx: SaveContentContext, key: string, input: R
   const now = Date.now();
   const plan = planContent(ctx, key, content, now);
   if ("ok" in plan) return plan;
+  const needsBefore = plan.rules.length > 0 ? ruleNeeds(ctx) : null;
   let switches: Switches;
   try {
     switches = writeContent(ctx, key, plan, actor, now);
   } catch (error) {
     if (error instanceof Refusal) return error.failure;
     throw error;
+  }
+  if (needsBefore) {
+    ctx.invalidateRuleCache();
+    followRuleNeeds(ctx, needsBefore);
   }
   if (plan.size || switches.hasChanged || plan.widgets.some(({ isNews }) => isNews)) announceSwitches(ctx, switches.runs);
   if (plan.notifiesTopfi) ctx.notifyTopfi(prepared);
@@ -106,8 +122,8 @@ type NotShown = SceneContentResult["not_shown"];
 /** `runs`: the widgets whose run began anew or ended. */
 interface Switches { runs: number[]; hasChanged: boolean; notShown: NotShown }
 
-/** Size, content, places, show, hide, take out: each counts for all that comes after it. */
-function writeContent(ctx: SaveContentContext, key: string, { size, alerts, widgets, topfi, notifiesTopfi }: ContentPlan,
+/** Size, content, places, show, hide, take out, rules: each counts for all that comes after it. */
+function writeContent(ctx: SaveContentContext, key: string, { size, alerts, widgets, topfi, rules, notifiesTopfi }: ContentPlan,
   actor: ChangeActor, now: number): Switches {
   const switches: Switches = { runs: [], hasChanged: false, notShown: [] };
   const note = (id: number, change: SwitchChange): void => {
@@ -147,11 +163,14 @@ function writeContent(ctx: SaveContentContext, key: string, { size, alerts, widg
       if (removePlace(ctx, id, key)) switches.hasChanged = true;
     }
   };
-  ctx.transaction(() => {
+  const writeAll = (): void => {
     // What is shown is operation, not configuration: alone it leaves no entry.
     if (elements.length === 0) write();
     else changeElements(ctx, { elements, action: "update", actor, now }, write);
-  });
+    for (const { recordId, rule } of rules) writeNewRule(ctx, rule, recordId, actor, now);
+  };
+  if (rules.length > 0) ctx.applySubscriptionCoverageChange(now, writeAll);
+  else ctx.transaction(writeAll);
   return switches;
 }
 
@@ -170,7 +189,9 @@ function planContent(ctx: SaveContentContext, key: string, content: SceneContent
   if (!Array.isArray(widgets)) return widgets;
   const topfi = content.topfi === undefined ? null : planTopfi(ctx, key, content.topfi, size);
   if (topfi !== null && typeof topfi !== "string") return topfi;
-  return { size: resized?.to ?? null, alerts, widgets, topfi,
+  const rules = planSceneRules(ctx, key, content.rules ?? [], alerts);
+  if (!Array.isArray(rules)) return rules;
+  return { size: resized?.to ?? null, alerts, widgets, topfi, rules,
     notifiesTopfi: topfi !== null || resized !== null && topfiOverlay(ctx) === key };
 }
 
@@ -290,13 +311,14 @@ function mergePlace(stored: OverlayPlace, wanted: PlaceChange): OverlayPlace | n
 
 /** Everything that keeps the body from being a `SceneContent`. */
 function contentProblems(body: Record<string, unknown>): Problem[] {
-  const { size, alerts, widgets, topfi } = body;
-  if ([size, alerts, widgets, topfi].every((part) => part === undefined)) return [{ field: "content", code: "required" }];
+  const { size, alerts, widgets, topfi, rules } = body;
+  if ([size, alerts, widgets, topfi, rules].every((part) => part === undefined)) return [{ field: "content", code: "required" }];
   return [
     ...(size === undefined ? [] : contentSizeProblems(size)),
     ...(alerts === undefined ? [] : alertListProblems(alerts)),
     ...(widgets === undefined ? [] : widgetListProblems(widgets)),
-    ...(topfi === undefined ? [] : topfiProblems(topfi))
+    ...(topfi === undefined ? [] : topfiProblems(topfi)),
+    ...(rules === undefined ? [] : ruleListProblems(rules))
   ];
 }
 

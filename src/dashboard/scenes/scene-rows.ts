@@ -7,7 +7,8 @@ import { hasRestingContent, isContentInvalid, isTakenOutElsewhere, pruneDraft, r
 import { widgetTarget, type SceneTarget } from "./scene-geometry";
 import { alertInScene, scenesOfAlert, widgetInScene, type PlacedAlert } from "./scene-places";
 import { CONTENT_NOT_SAVED_TEXT, CONTESTED_TEXT, INVALID_CONTENT_TEXT, OFF_TEXT, ON_TEXT, PLAYS_HERE_TEXT, playsNowhereText, rowChangeText, TOPFI_STATE_TEXT,
-  UNSAVED_CHANGE_TEXT } from "./scene-texts";
+  RULE_COMES_TEXT, UNSAVED_CHANGE_TEXT } from "./scene-texts";
+import { pendingRuleForAlert } from "./scene-new-alert";
 
 /** Welches Zeichen ein Element trägt. */
 export type SceneIconKind = { type: "topfi" } | { type: "widget"; kind: string } | { type: "alert"; event?: string };
@@ -106,9 +107,11 @@ export function sceneRows({ sceneKey, alerts, widgets, topfiScene, draft, saved,
     const status = statusOf(isPlaced, ref);
     if (!status) return [];
     const { marks, saysState } = changesOf(ref, on);
+    const pendingRule = isPeeking ? undefined : pendingRuleForAlert(pruned, alert.record_id);
     const isNewlyNowhere = !isPeeking && losesLastPlace(alert, saved.alerts);
-    return [{ target: alert.id, name: alert.name, icon: alertIcon(alert), status, isOn: on, marks, invalid: null,
-      state: status === "taken_out" ? UNSAVED_CHANGE_TEXT : saysState ? null : on ? PLAYS_HERE_TEXT : OFF_TEXT, reason: null,
+    return [{ target: alert.id, name: alert.name, icon: pendingRule ? { type: "alert", event: pendingRule.event_type } : alertIcon(alert), status, isOn: on, marks, invalid: null,
+      state: status === "taken_out" ? UNSAVED_CHANGE_TEXT : saysState ? null
+        : pendingRule && !pendingRule.isResting && marks.length === 0 ? RULE_COMES_TEXT : on ? PLAYS_HERE_TEXT : OFF_TEXT, reason: null,
       nowhere: status !== "taken_out" && playsNowhere(alert) ? playsNowhereText(isNewlyNowhere) : null, isNewlyNowhere, alert }];
   });
   return [...widgetRows, ...topfiRows, ...alertRows];

@@ -8,15 +8,19 @@ import { Icon } from "../shell/icons";
 import { onceClicked } from "./once-clicked";
 import { alertKindText, isSavedShown, widgetSwitch } from "./scene-chosen";
 import type { HeldElement } from "./scene-draft";
+import type { SceneConnection } from "./scene-connection";
 import { lowestTopfiY, widgetTarget, type SceneTarget, type TopfiFrame } from "./scene-geometry";
 import { NOT_ON_STAGE_TEXT, REMOVE_LABEL, switchText, TOPFI_KIND_TEXT, topfiLimitText } from "./scene-texts";
+import { pendingRuleForAlert } from "./scene-new-alert";
 import { AlertDetails, TopfiDetails } from "./SceneDetails";
 import { SceneIcon } from "./SceneIcon";
 import { SettingsHead } from "./SettingsHead";
 import type { SceneEdits } from "./use-scene-draft";
 
-interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hold" | "place" | "saved"> {
+interface SceneValuesProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hold" | "place" | "saved" | "draft" | "removePendingAlertRule"> {
   sceneKey: string;
+  sceneName: string;
+  connection?: SceneConnection;
   scenes: readonly OverlayInfo[] | undefined;
   sceneSize: CanvasSize;
   /** Leinwand der Alerts ohne eigenen Rahmen. */
@@ -53,7 +57,7 @@ export function commitFocusedField(): void {
 
 /** Das eine Gewählte: Kopf, was nur in dieser Szene gilt, und sein Inhalt oder der Weg dorthin. */
 export function SceneValues(props: SceneValuesProps) {
-  const { sceneKey, sceneSize, alerts, widgets, selectedId, onTargets, frameOf, placeOf, topfiFrame, saved, isReady, isLocked, hold,
+  const { sceneKey, sceneName, connection, sceneSize, alerts, widgets, selectedId, onTargets, frameOf, placeOf, topfiFrame, saved, draft, isReady, isLocked, hold,
     place, onSwitch, onTakeOut } = props;
   const reasonId = useId();
   const alert = alerts.find((item) => item.id === selectedId);
@@ -67,10 +71,13 @@ export function SceneValues(props: SceneValuesProps) {
     : { reason: null, isBlocked: false };
   const { reason } = switched;
   const usedBy: ReadonlyArray<{ name: string; event?: string }> = alert?.used_by ?? [];
+  const pendingRule = alert ? pendingRuleForAlert(draft, alert.record_id) : undefined;
+  const shownBy = pendingRule
+    ? [{ name: pendingRule.name, event: pendingRule.event_type }, ...usedBy] : usedBy;
 
   return <div className="scene-chosen" data-scene-values={selectedId}>
-    {alert ? <SettingsHead icon={usedBy[0] ? <EventIcon type={usedBy[0].event} /> : <Icon name="alerts" />}
-      name={name} detail={alertKindText(usedBy)} />
+    {alert ? <SettingsHead icon={shownBy[0] ? <EventIcon type={shownBy[0].event} /> : <Icon name="alerts" />}
+      name={name} detail={alertKindText(shownBy)} />
       : widget ? <SettingsHead icon={<SceneIcon icon={{ type: "widget", kind: widget.kind }} size={20} />} name={name} detail={widgetKindInfo(widget.kind)?.label ?? "Widget"} />
         : <SettingsHead icon={<Icon name="topfi" />} name={name} detail={TOPFI_KIND_TEXT} />}
     <div className="scene-chosen-group">
@@ -95,8 +102,9 @@ export function SceneValues(props: SceneValuesProps) {
       </div>
       {selectedId === "topfi" && <p className="scene-settings-note">{topfiLimitText(lowestTopfiY(topfiFrame.sw, sceneSize))}</p>}
     </div>
-    {alert ? <AlertDetails key={alert.id} alert={alert} sceneKey={sceneKey} scenes={props.scenes} media={props.media}
-      mainSize={props.mainSize} active={props.active} isLocked={isLocked} onOpen={props.onOpen} />
+    {alert ? <AlertDetails key={alert.id} alert={alert} sceneKey={sceneKey} sceneName={sceneName} connection={connection}
+      pendingRule={pendingRule} scenes={props.scenes} media={props.media} mainSize={props.mainSize} active={props.active}
+      isLocked={isLocked} onOpen={props.onOpen} onRemovePendingRule={props.removePendingAlertRule} />
       : widget ? props.widgetContent
         : <TopfiDetails onOpen={props.onOpenTopfiSettings} />}
   </div>;

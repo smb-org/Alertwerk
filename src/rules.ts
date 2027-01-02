@@ -2,7 +2,7 @@ import { fieldForCondition, isPersonalField, SUB_UPGRADE_CONTEXT_FIELDS } from "
 import type {
   ConditionOperator, CtxSnapshot, PersonalMediaPlan, Rule, RuleAction, RuleCondition, RuleConditions, RuleEventType
 } from "./shared/types";
-import { RULE_EVENT_TYPES, ruleEventTypeFor } from "./shared/types";
+import { RULE_EVENT_TYPES, RULE_NAME_MAX, ruleEventTypeFor } from "./shared/types";
 import { readEventField, type EventActor, type ParsedEvent } from "./events";
 import { TOPFI_TYPES } from "./topfi";
 import {
@@ -501,7 +501,7 @@ export function validateRule(value: unknown, eventType?: RuleEventType): Validat
   rejectUnknownKeys(value, ["event_type", "name", "enabled", "priority", "conditions", "text_override", "cooldown_s",
     "cooldown_scope", "always_actions", "choices", "tts_user_text", "expected_revision", "expected_record_id",
     "is_fallback", "is_legacy_fallback", "include_gifts"], "", add);
-  if (typeof value.name !== "string" || value.name.trim().length < 1 || value.name.length > 80) add("name", "text");
+  if (typeof value.name !== "string" || value.name.trim().length < 1 || value.name.length > RULE_NAME_MAX) add("name", "text");
   if (value.enabled !== undefined && typeof value.enabled !== "boolean") add("enabled", "boolean");
   if (value.tts_user_text !== undefined && value.tts_user_text !== null && typeof value.tts_user_text !== "boolean") {
     add("tts_user_text", "boolean");

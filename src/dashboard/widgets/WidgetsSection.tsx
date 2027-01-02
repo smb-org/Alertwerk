@@ -112,7 +112,7 @@ export function WidgetsSection({ channelId, active, jump, onPlaceInScene = () =>
       if (deleted === undefined) return;
       discardDraft("widgets");
       toastDeleted(channelId, "Widget gelöscht.", { kind: "widget", key: record_id });
-    } catch { /* The write hook reports the conflict or error. */ }
+    } catch { /* Der Schreibweg meldet den Konflikt oder Fehler. */ }
   }
 
   const addMenu = <AddWidget widgets={widgets} isPending={isBusy} onAdd={(kind) => { void add(kind); }} />;

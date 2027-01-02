@@ -55,6 +55,7 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   const queryClient = useQueryClient();
   const [sceneRequest, setSceneRequest] = useState<SceneRequest | undefined>();
   const sceneRequests = useRef(0);
+  const [sceneBackVersion, setSceneBackVersion] = useState(0);
   const [leave] = useState(createLeaveAsk);
   const [eventRequest, setEventRequest] = useState<EventRequest | undefined>();
   const { view: activeSection, detail, select, show } = useViewHistory(canLeaveView);
@@ -95,7 +96,10 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   useSearchShortcut(openSearch);
   // „Rückgängig“ im Toast braucht denselben Ortswechsel wie die Leiste.
   useEffect(() => {
-    setOpenChanges((then) => { select("changes", null, then); });
+    setOpenChanges((then) => {
+      setSceneBackVersion((version) => version + 1);
+      select("changes", null, then);
+    });
     return () => setOpenChanges(null);
   }, [select]);
   // Die Zahl am Umschalter „Papierkorb“ setzt die Liste der Änderungen, hier wird nur mitgelesen.
@@ -114,6 +118,12 @@ export function SettingsPage({ channelId }: { channelId: string }) {
       delete document.body.dataset.activeSection;
     };
   }, [activeSection]);
+
+  useEffect(() => {
+    const expireSceneBack = () => setSceneBackVersion((version) => version + 1);
+    window.addEventListener("popstate", expireSceneBack);
+    return () => window.removeEventListener("popstate", expireSceneBack);
+  }, []);
 
   useEffect(() => () => { delete document.body.dataset.editorOpen; }, []);
 
@@ -141,9 +151,15 @@ export function SettingsPage({ channelId }: { channelId: string }) {
   /** `then` läuft, sobald gewechselt ist, nach einer Rückfrage also erst mit ihrem Ja; `true`, wenn sofort. */
   function selectSection(name: ViewId, focus = false, part: string | null = null, then?: () => void, label?: string): boolean {
     return select(name, part, () => {
+      setSceneBackVersion((version) => version + 1);
       if (focus) window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-section="${name}"]`)?.focus({ preventScroll: true }));
       then?.();
     }, label);
+  }
+
+  function showSection(name: ViewId): void {
+    setSceneBackVersion((version) => version + 1);
+    show(name);
   }
 
   /** Die Szene, in der das Ziel liegt, sonst die erste; `null`, solange die Liste dafür fehlt. */
@@ -259,14 +275,20 @@ export function SettingsPage({ channelId }: { channelId: string }) {
                 editorActive={activeSection === "alerts"}
                 activeSection={activeSection === "scene" ? "scene" : activeSection === "alerts" ? "alerts" : "inactive"}
                 sceneKey={detail} role={channel.role} sceneRequest={sceneRequest} jump={jump}
+                sceneBackVersion={sceneBackVersion}
                 onOpenScene={(target, scene) => openScene(target, scene)} onOpenScenes={() => selectSection("scene")}
                 leaveForAlert={(name, open) => {
                   if (canLeaveView({ view: activeSection, detail }, { view: "alerts", detail: null }, open, name)) open();
                 }}
-                onOpenAlerts={() => show("alerts")}
+                onOpenAlerts={(alertId, leaveChecked) => {
+                  if (alertId !== undefined) jumpTo({ kind: "alert", alertId });
+                  else if (leaveChecked) show("alerts");
+                  else selectSection("alerts");
+                }}
+                onOpenRules={() => selectSection("rules")}
                 onOpenTopfiSettings={() => selectSection("topfi")}
                 onOpenWidget={(widgetId) => jumpTo({ kind: "widget", widgetId })}
-                onOpenMedia={() => { setMediaDetour(true); show("media"); }}
+                onOpenMedia={() => { setMediaDetour(true); showSection("media"); }}
                 resumeDraft={mediaDetour} onDraftResumed={() => setMediaDetour(false)} />
               <EventLogSection channelId={channelId} active={activeSection === "event-log"} request={eventRequest}
                 admin={admin} onJump={jumpTo} />

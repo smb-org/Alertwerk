@@ -1,5 +1,5 @@
 /** Grenzen und Typen für die Szenen eines Kanals, für Server und Dashboard. */
-import type { AlertFrame } from "./types";
+import { RULE_EVENT_TYPES, type AlertFrame, type RuleEventType } from "./types";
 
 /** Szenen je Kanal, die erste mitgezählt. */
 export const OVERLAY_LIMIT = 20;
@@ -91,6 +91,23 @@ export interface WidgetContentChange extends PlaceChange {
  */
 export interface TopfiContentChange extends PlaceChange { placed?: true; from?: string }
 
+/** So viele Regeln nimmt ein `SceneContent`. */
+export const SCENE_RULE_LIMIT = 10;
+
+export type SceneRuleType = Exclude<RuleEventType, "channel.chat.message" | "alertwerk.test">;
+
+/** Die Regelarten, die mit einer Szene entstehen können: keine davon braucht den Chat-Platz. */
+export const SCENE_RULE_TYPES: readonly SceneRuleType[] = RULE_EVENT_TYPES.filter((type): type is SceneRuleType =>
+  type !== "channel.chat.message" && type !== "alertwerk.test");
+
+/**
+ * Eine Regel, die mit der Szene entsteht: ohne Bedingung, eingeschaltet, mit genau diesem Alert, am Ende ihrer Art vor „Sonst“.
+ * Der Alert muss nach dem Auftrag in der Szene liegen und dort an sein. `record_id` vergibt der Sender, eine UUID in
+ * Kleinbuchstaben, und nennt sie bei jedem Versuch wieder: Gibt es die Regel mit dieser Art und diesem Alert schon, ist
+ * nichts zu tun. Hat sie eine andere Art oder nicht diesen Alert, oder wurde sie gelöscht, ist das ein Konflikt.
+ */
+export interface SceneRule { record_id: string; event_type: SceneRuleType; name: string; alert: { id: number; record_id: string } }
+
 /** Körper von `PUT /overlays/:key/content`: alle Änderungen an einer Szene, mindestens eine. Es gelten alle oder keine. */
 export interface SceneContent {
   size?: { from: { w: number; h: number }; to: { w: number; h: number } };
@@ -98,6 +115,8 @@ export interface SceneContent {
   widgets?: WidgetContentChange[];
   /** Ohne `placed` nur, wenn Topfi in dieser Szene liegt. */
   topfi?: TopfiContentChange;
+  /** Höchstens `SCENE_RULE_LIMIT`. */
+  rules?: SceneRule[];
 }
 
 /**
@@ -111,9 +130,11 @@ export interface SceneContentResult {
 /** Antwort von `PUT /overlays/:key/content`, wenn nichts gespeichert wurde. Mit `kind` geht es um dieses eine Element. */
 export interface SceneContentFailure {
   error: string;
-  kind?: "alert" | "widget" | "topfi";
+  kind?: "alert" | "widget" | "topfi" | "rule";
   /** Nur für Alert und Widget. */
   id?: number;
+  /** Bei einer Regel die aus dem Auftrag, bei `record_identity_conflict` zu Alert und Widget die gespeicherte. */
+  record_id?: string;
   /** Nur bei `revision_conflict` zum Inhalt oder zur Adresse eines Widgets; ohne `part` geht es um den Platz. */
   part?: "content" | "address";
   /** Nur bei `validation_failed`. */

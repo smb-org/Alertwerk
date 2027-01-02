@@ -206,6 +206,7 @@ export async function loadSceneContent(client: QueryClient, channelId: string, s
     }) },
     { queryKey: keys.widgets(channelId), load: () => readWidgets(channelId, signal) },
     { queryKey: keys.alerts(channelId), load: read("/alerts") },
+    { queryKey: keys.rules(channelId), load: read("/rules") },
     { queryKey: keys.topfi(channelId), load: read("/topfi") },
     { queryKey: keys.config(channelId), load: read("/config") }
   ];

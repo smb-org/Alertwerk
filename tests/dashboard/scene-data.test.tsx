@@ -302,6 +302,7 @@ describe("loading everything a scene shows", () => {
   function holdReads() {
     const open: Array<{ path: string; answer: () => void }> = [];
     const stand: Record<string, unknown> = { "/overlays": { overlays: [] }, "/widgets": { widgets: [] }, "/alerts": { alerts: ["alt"] },
+      "/rules": { rules: [] },
       "/topfi": {}, "/config": { revision: 1 } };
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => new Promise((resolve) => {
       const path = String(input).replace("/api/c/1234", "");
@@ -328,6 +329,7 @@ describe("loading everything a scene shows", () => {
     const { stand, answer, waiting } = holdReads();
     const loading = loadSceneContent(cache, "1234", "main");
     await answer("/alerts");
+    await answer("/rules");
     // Ein Alert wird gespeichert, während „/config“ noch aussteht.
     stand["/alerts"] = { alerts: ["neu"] };
     cache.setQueryData(keys.alerts("1234"), { alerts: ["neu, Rest von davor"] });
@@ -349,6 +351,7 @@ describe("loading everything a scene shows", () => {
     await vi.waitFor(() => expect(waiting()).toEqual(["/früher"]));
     const loading = loadSceneContent(cache, "1234", "main");
     await answer("/alerts");
+    await answer("/rules");
     await answer("/früher");
     void query("später");
     for (const path of rest) await answer(path);

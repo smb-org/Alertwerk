@@ -5,28 +5,20 @@ import { defaultTextImageItem, defaultTextImageSettings } from "../../src/shared
 import { defaultWebPageSettings } from "../../src/shared/web-page";
 import type { WidgetView } from "../../src/shared/widgets";
 import { expect, test } from "./fixtures";
+import { api } from "./api";
 import { expectFocusVisible, layoutOf } from "./layout";
 import { openScene, openView } from "./navigation";
 import { placeWidget, showWidget } from "./scene-content";
 import { saveScene } from "./scene-controls";
-import { settingsPath, type E2ESession } from "./session";
+import { openSettingsPage } from "./session";
 
 /*
  * Inhalt eines Widgets rechts in der Szene: bis zur Seite einer zweiten Szene, und der Aufbau der Spalte, gemessen.
  * Alle fremden Hosts sind erfunden, und der Test beantwortet sie selbst.
  */
 
-const origin = `http://localhost:${process.env.E2E_PORT ?? 22175}`;
 /** Der Kanal gehört allen Specs: Was hier entsteht, trägt diesen Anfang und geht am Ende wieder. */
 const MARK = "Inhalt";
-
-const api = <T>(page: Page, method: string, path: string, body: unknown = {}): Promise<T> => page.evaluate(async ([method, path, body]) => {
-  const response = await fetch(`/api/c/4567${path}`, { method,
-    ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body }) });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${text}`);
-  return text ? JSON.parse(text) : null;
-}, [method, path, JSON.stringify(body)] as const) as Promise<T>;
 
 const widgetsOf = async (page: Page) => (await api<{ widgets: WidgetView[] }>(page, "GET", "/widgets")).widgets;
 const expected = ({ revision, record_id }: { revision: number | null; record_id: string | null }) =>
@@ -43,11 +35,6 @@ test.beforeEach(async ({ page, context }) => {
   await context.route(/^https:\/\//u, (route) => route.abort());
   await context.route(/^https:\/\/(?:alt|neu)\.example\//u, (route) => route.fulfill({ contentType: "text/html",
     body: `<!doctype html><p>${new URL(route.request().url()).hostname}</p>` }));
-  const response = await page.context().request.post("/__test/session", { headers: { origin } });
-  expect(response.ok()).toBeTruthy();
-  const cookie = response.headers()["set-cookie"]!.split(";", 1)[0]!;
-  await context.addCookies([{ name: "__Host-aw_session", value: cookie.slice(cookie.indexOf("=") + 1),
-    url: origin.replace("http:", "https:"), secure: true, httpOnly: true, sameSite: "Lax" }]);
   // Die Alerts anderer Specs lägen auf der Bühne über den Widgets.
   await page.route("**/api/c/4567/alerts", async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
@@ -55,7 +42,7 @@ test.beforeEach(async ({ page, context }) => {
     const data = await real.json() as { alerts: object[] };
     await route.fulfill({ response: real, json: { ...data, alerts: data.alerts.map((alert) => ({ ...alert, places: [] })) } });
   });
-  await page.goto(settingsPath(JSON.parse(await response.text()) as E2ESession));
+  await openSettingsPage(page);
   await removeOwn(page);
 });
 

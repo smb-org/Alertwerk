@@ -76,7 +76,7 @@ describe("Knopf", () => {
 });
 
 describe("Fenster", () => {
-  it("zeigt Vorhandenes in Gruppen, „Neu anlegen“ und den Hinweis zum Speichern", async () => {
+  it("zeigt Vorhandenes und einen festen Alert zum Neuanlegen", async () => {
     await open();
     expect(focused()).toBe(search());
     expect(search()).toHaveAttribute("placeholder", "Widgets und Alerts suchen");
@@ -84,13 +84,34 @@ describe("Fenster", () => {
     expect(inDialog().getByRole("heading", { name: "Neu anlegen" })).toBeInTheDocument();
     expect(screen.getByRole("dialog")).not.toHaveTextContent("Neue Widgets legst du unter „Widgets“ an.");
     expect(inDialog().getByRole("group", { name: "Widgets neu anlegen" })).toBeInTheDocument();
-    expect(screen.getByRole("dialog")).toHaveTextContent("Neue Alerts legst du unter „Alerts“ an.");
+    expect(inDialog().getByRole("button", { name: /Alert\s+Mit Vorlage und Auslöser/u })).toBeInTheDocument();
+    const alertEntry = document.querySelector('[data-add-kind="alert"] .ev-icon svg');
+    expect(alertEntry?.querySelector("rect")).not.toBeNull();
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("Neue Alerts legst du unter „Alerts“ an.");
     expect(screen.getByRole("dialog")).toHaveTextContent("In der Szene gilt alles erst mit „Speichern“.");
     expect(itemNames()).toEqual(["Topfi", "Wortliste", "Sub"]);
     expect(screen.getByRole("dialog")).toHaveTextContent("1 weiteres liegt schon in Gaming.");
     for (const [name, count] of [["Alle", 3], ["Widgets", 1], ["Alerts", 1]] as const) {
       expect(inDialog().getByRole("button", { name: new RegExp(`^${name} ?${String(count)}$`, "u") })).toBeInTheDocument();
     }
+  });
+
+  it("stellt „Als Kopie“ neben einem fremden Widget bereit, aber nicht für Hot Words", async () => {
+    server.widgets = [...server.widgets, widget(elsewhere, { id: 8, record_id: "copy-banner", kind: "text_image", name: "Gleich geht’s los" })];
+    await open();
+    expect(inDialog().getByRole("button", { name: "Gleich geht’s los als Kopie hinzufügen" })).toBeInTheDocument();
+    expect(inDialog().queryByRole("button", { name: "Wortliste als Kopie hinzufügen" })).not.toBeInTheDocument();
+  });
+
+  it("öffnet das Alert-Formular und gibt den Fokus beim Zurückgehen an den Alert", async () => {
+    await open();
+    const alert = inDialog().getByRole("button", { name: /Alert\s+Mit Vorlage und Auslöser/u });
+    fireEvent.click(alert);
+    expect(inDialog().getByRole("heading", { name: "Neuer Alert" })).toBeInTheDocument();
+    expect(inDialog().getByLabelText("Name")).toHaveFocus();
+    fireEvent.click(inDialog().getByRole("button", { name: "Zurück" }));
+    expect(inDialog().queryByRole("heading", { name: "Neuer Alert" })).not.toBeInTheDocument();
+    expect(document.querySelector('[data-add-kind="alert"]')).toHaveFocus();
   });
 
   it("filtert und sucht und sagt die Trefferzahl an", async () => {
@@ -119,14 +140,17 @@ describe("Fenster", () => {
 
   it("geht mit 100 Alerts und 20 Widgets und langen Namen", async () => {
     const long = "W".repeat(40);
+    const longAlert = "A".repeat(80);
     server.alerts = [alertWith(size, [], { name: "Raid" }), ...Array.from({ length: 99 }, (_, index) =>
-      alertWith(size, [], { id: 100 + index, record_id: `rec-${String(index)}`, name: `Alert ${String(index)}`, places: [] }))];
+      alertWith(size, [], { id: 100 + index, record_id: `rec-${String(index)}`, name: index === 0 ? longAlert : `Alert ${String(index)}`, places: [] }))];
     server.widgets = Array.from({ length: 20 }, (_, index) => widget([], { id: index + 1, record_id: `w-${String(index)}`,
       kind: "text_image", name: index === 0 ? long : `Banner ${String(index)}` }));
     await open();
     // 99 Alerts, 20 Widgets, Topfi.
     expect(items()).toHaveLength(120);
     expect(item(long).querySelector("strong")).toHaveAttribute("title", long);
+    expect(item(longAlert).querySelector("strong")).toHaveAttribute("title", longAlert);
+    expect(inDialog().getByRole("button", { name: /Alert\s+100 von 100 Alerts angelegt/u })).toHaveAttribute("aria-disabled", "true");
   });
 
   it("nimmt einen Eintrag heraus, den ein Abruf entfernt, und hält den Fokus im Fenster", async () => {
@@ -166,7 +190,11 @@ describe("Tastatur", () => {
     expect(focused()).toBe(item("Sub"));
     // Dahinter folgen die Arten unter „Neu anlegen“.
     key("ArrowDown");
+    expect(focused()).toHaveAttribute("data-add-kind", "alert");
+    key("ArrowDown");
     expect(focused()).toHaveAttribute("data-add-kind", "text_image");
+    key("ArrowUp");
+    expect(focused()).toHaveAttribute("data-add-kind", "alert");
     key("ArrowUp");
     expect(focused()).toBe(item("Sub"));
     key("ArrowUp");
@@ -285,9 +313,12 @@ describe("Schmal", () => {
     await open();
     const tabs = inDialog().getByRole("group", { name: "Spalte wählen" });
     expect(within(tabs).getByRole("button", { name: /^Vorhandenes/u })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByText("Neue Alerts legst du unter „Alerts“ an.")).not.toBeVisible();
-    fireEvent.click(within(tabs).getByRole("button", { name: /^Neu anlegen ?3$/u }));
-    expect(screen.getByText("Neue Alerts legst du unter „Alerts“ an.")).toBeVisible();
+    expect(screen.queryByText("Neue Alerts legst du unter „Alerts“ an.")).toBeNull();
+    fireEvent.click(within(tabs).getByRole("button", { name: /^Neu anlegen ?4$/u }));
+    expect(screen.getByRole("heading", { name: "Neu anlegen" })).toBeVisible();
+    const alert = screen.getByRole("button", { name: /Alert\s+Mit Vorlage und Auslöser/u });
+    fireEvent.click(alert);
+    expect(screen.getByRole("heading", { name: "Neuer Alert" })).toBeVisible();
     expect(item("Sub")).not.toBeVisible();
   });
 });

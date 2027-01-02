@@ -72,6 +72,37 @@ export function createWidget(ctx: WidgetContext, input: { kind: string; name: st
   if (missing.length > 0) return invalid(missing);
   const address = enteredAddress(ctx, info.kind, input.address);
   if (address && "ok" in address) return address;
+  return addWidget(ctx, info, { name, settings: encodeWidgetSettings(info, settings.settings), address }, actor, now);
+}
+
+/**
+ * A widget of its own with the content of another one, just as that is stored: also an image that has gone since, and an
+ * address that is blocked by now, which stays blocked. The address never leaves the object. `expected_content_print` and
+ * `expected_address_revision` are what the sender saw of the original; what they do not name is not compared.
+ */
+export function copyWidget(ctx: WidgetContext, input: { copy_of: unknown; name: string; expected_content_print?: string;
+  expected_address_revision?: number | null }, actor: ChangeActor, now: number): WidgetResult {
+  const original = readWidgets(ctx, null).find(({ record_id }) => record_id === input.copy_of);
+  if (!original) return invalid([{ field: "copy_of", code: "not_found" }]);
+  const stored = readAddresses(ctx).get(original.record_id);
+  const { expected_content_print: print, expected_address_revision: addressRevision } = input;
+  if (print !== undefined && print !== widgetContentPrint(original) ||
+      addressRevision !== undefined && addressRevision !== (stored?.revision ?? null)) {
+    return { ...failure("revision_conflict", 409), revision: original.revision };
+  }
+  const info = widgetKindInfo(original.kind);
+  if (!info) return failure("widget_kind_unknown", 400);
+  if (!widgetKindUsable(original.kind, ctx.testMode)) return failure("widget_kind_unavailable", 409);
+  const name = input.name.trim();
+  const nameIssue = nameProblem(ctx, name, null);
+  if (nameIssue) return nameIssue;
+  const address = stored ? { address: stored.address, host: addressHost(stored) } : null;
+  return addWidget(ctx, info, { name, settings: original.settings, address }, actor, now);
+}
+
+/** Writes a new widget if there is room for one. `settings` is the text for the column; everything else is checked. */
+function addWidget(ctx: WidgetContext, info: WidgetKindInfo, { name, settings, address }: { name: string; settings: string;
+  address: { address: string; host: string } | null }, actor: ChangeActor, now: number): WidgetResult {
   const kinds = ctx.sql.exec<{ kind: string }>("SELECT kind FROM widget").toArray();
   if (kinds.length >= WIDGET_LIMIT) return failure("widget_limit", 409);
   if (kinds.filter(({ kind }) => kind === info.kind).length >= info.max) {
@@ -86,7 +117,7 @@ export function createWidget(ctx: WidgetContext, input: { kind: string; name: st
     const revision = nextRestoredRevision(ctx);
     id = ctx.sql.exec<{ id: number }>(
       "INSERT INTO widget (record_id, kind, name, settings, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
-      recordId, info.kind, name, encodeWidgetSettings(info, settings.settings), revision, now).one().id;
+      recordId, info.kind, name, settings, revision, now).one().id;
     if (address) setAddress(ctx, recordId, { address: address.address, revision });
   }));
   return { ok: true, widget: readView(ctx, id) };

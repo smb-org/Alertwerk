@@ -15,7 +15,7 @@ export const CATEGORY_CACHE_TTL_MS = 60_000;
 export const PENDING_EVAL_LIMIT = 10;
 export const PENDING_CHAT_EVAL_LIMIT = 10;
 export const REMOTE_FETCH_CONCURRENCY = 6;
-export const ALERT_LIMIT = 100;
+export { ALERT_LIMIT } from "../shared/limits";
 /** For creating or changing one widget; for its `content` and `address` together in `PUT /overlays/:key/content`. */
 export const WIDGET_REQUEST_BYTES = 16 * 1024;
 /** The first scene, the one without a row in `overlay`. */

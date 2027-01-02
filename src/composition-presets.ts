@@ -17,6 +17,8 @@ export interface StarterComposition {
   doc: AlertDocument;
 }
 
+export type SceneAlertPreset = "banner" | "card";
+
 const still: LayerAnimation = { type: "none", delay_ms: 0, duration_ms: 0 };
 const fade: LayerAnimation = { type: "fade", delay_ms: 0, duration_ms: 300 };
 const exitFade: LayerAnimation = { type: "fade", delay_ms: 0, duration_ms: 250 };
@@ -171,6 +173,46 @@ export function createStandardAlertDocument(): AlertDocument {
   const title = doc.layers.find((layer) => layer.id === "title");
   if (title?.type === "text") { title.text = "ALERT"; title.size_pct = 3.7; }
   return doc;
+}
+
+/** Liefert eines der Alert-Dokumente, die der Szenen-Editor zum Start anbietet. */
+export function createSceneAlertPreset(preset: SceneAlertPreset): AlertDocument {
+  const document = preset === "banner" ? createStandardAlertDocument()
+    : structuredClone(STARTER_COMPOSITIONS.find(({ id }) => id === "sub")!.doc);
+  if (preset === "card") document.layers = document.layers.filter((layer) => layer.id !== "months");
+  const setLayer = (id: string, values: Record<string, unknown>): void => {
+    const layer = document.layers.find((candidate) => candidate.id === id);
+    if (layer) Object.assign(layer, values);
+  };
+  if (preset === "card") {
+    document.frame = { w: 1920, h: 1296, x: 27.5, y: 4.5, sw: 45 };
+    setLayer("frame", { x: 5.56, y: 4.63, w: 88.89, h: 88.89,
+      border: { color: "#e9a23b", width_pct: 0.65 }, glow: { color: "#e9a23b33", blur_pct: 1.85, spread_pct: 0.93 } });
+    setLayer("panel", { x: 7.78, y: 8.33, w: 84.44, h: 81.48,
+      border: { color: "#ece9e233", width_pct: 0.28 } });
+    setLayer("avatar", { x: 40, y: 11, w: 20, h: 30, ring: { color: "#ece9e2", width_pct: 0.83 } });
+    setLayer("title", { x: 8, y: 43, w: 84, h: 14, size_pct: 5.19, max_lines: 2,
+      shadow: { color: "#17181bcc", blur_pct: 2.22, dx_pct: 0, dy_pct: 0.37 } });
+    setLayer("name", { x: 8, y: 61, w: 84, h: 12, size_pct: 9.63,
+      stroke: { color: "#17181b", width_pct: 0.22 } });
+    setLayer("event", { x: 8, y: 77, w: 84, h: 9, size_pct: 4.44 });
+    setLayer("speech", { x: 81.11, y: 15.74, w: 8.89, h: 12.96 });
+  } else {
+    document.frame = { w: 1216, h: 234, x: 12, y: 66, sw: 76 };
+    setLayer("fade", { x: -15.79, y: -7.69, w: 131.58, h: 138.46 });
+    setLayer("panel", { x: 0, y: 0, w: 100, h: 100,
+      border: { color: "#e9a23b", width_pct: 1.08 } });
+    setLayer("avatar", { x: 3.95, y: 13.46, w: 13.68, h: 40,
+      ring: { color: "#e9a23b", width_pct: 2.12 } });
+    setLayer("title", { x: 20.39, y: 9.62, w: 52.63, h: 17.31, size_pct: 14.23,
+      shadow: { color: "#17181bcc", blur_pct: 4.62, dx_pct: 0, dy_pct: 0.77 } });
+    setLayer("name", { x: 20.39, y: 28.85, w: 52.63, h: 28.85, size_pct: 22.69,
+      stroke: { color: "#17181b", width_pct: 0.54 } });
+    setLayer("message", { x: 20.39, y: 59.62, w: 68.42, h: 38.46, size_pct: 9.23,
+      bg: { color: "#17181bdc", radius_pct: 4.62, pad_pct: 3.85 } });
+    setLayer("speech", { x: 92.76, y: 65.38, w: 5.26, h: 26.92 });
+  }
+  return document;
 }
 
 export function createRaidAlertDocument(): AlertDocument {

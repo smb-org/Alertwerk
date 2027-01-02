@@ -14,6 +14,8 @@ export interface DraftEntry {
   next?: () => void;
   /** Steht in der Rückfrage bei laufendem Stream: was das Speichern außerdem betrifft. */
   liveNote?: string;
+  /** Zusatz im Verlassen-Dialog, wenn der Szenenentwurf einen neuen Alert samt Auslöser enthält. */
+  leaveNote?: string;
   unseen?: boolean;
   /** `confirmed` kommt von der Rückfrage bei laufendem Stream und gehört zu genau diesem Speichern. */
   save: (confirmed?: true) => Promise<void>;

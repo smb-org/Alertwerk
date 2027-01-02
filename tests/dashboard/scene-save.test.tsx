@@ -3,10 +3,11 @@ import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "../../src/dashboard/data/keys";
 import { useSceneWrites } from "../../src/dashboard/scenes/scene-data";
+import { createSceneRule } from "../../src/dashboard/scenes/scene-new-alert";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import type { SceneContent } from "../../src/shared/overlays";
 import type { AlertDocument } from "../../src/shared/types";
-import { alertWith, contents, discard, drag, holdQuestion, irl, isOpen, openScene, pointer, reopened, row, save, saveButton, saveState, scene, server, startServer,
+import { alertWith, contents, discard, drag, editor, holdQuestion, irl, isOpen, openScene, pointer, reopened, row, save, saveButton, saveState, scene, server, startServer,
   target, type, widget, inValues, removeAt } from "./scene-editor-utils";
 import { formatField, pickFormat } from "./scene-test-utils";
 
@@ -490,6 +491,89 @@ describe("Keine Antwort", () => {
     await save();
     expect(screen.getByText("Szene gespeichert.")).toBeInTheDocument();
     clean();
+  });
+
+  it("zählt eine Regel aus einem früher unklaren Versuch nicht als Beleg für den ganzen neuen Auftrag", async () => {
+    await openScene("main");
+    const alert = server.alerts[0]!;
+    const rule = createSceneRule(alert, "channel.raid", "rule-once-sent");
+    let accepted = false;
+    act(() => { accepted = editor.edits!.putNewAlert(alert, rule); });
+    expect(accepted).toBe(true);
+    expect(editor.edits!.draft.pendingRules).toHaveProperty(rule.record_id);
+    let attempts = 0;
+    server.refuse = (call) => {
+      if (!call.path.endsWith("/content")) return null;
+      attempts += 1;
+      if (attempts === 2) server.sceneRules = [{ record_id: rule.record_id, event_type: rule.event_type,
+        choices: [{ actions: [{ type: "alert", alert_id: alert.id }] }] }];
+      throw new TypeError("Failed to fetch");
+    };
+
+    await save();
+    expect(saveState()).toMatch(/Ungespeichert/u);
+    fireEvent.click(eye("widget:7"));
+    await save();
+
+    expect(contents()).toHaveLength(2);
+    expect(contents()[1]).toEqual({ rules: [rule], widgets: [{ id: 7, record_id: "record-a", shown: false }] });
+    expect(saveButton()).toBeEnabled();
+    expect(screen.queryByText("Szene gespeichert.")).toBeNull();
+    server.refuse = null;
+    await save();
+    expect(contents()[2]).toEqual({ widgets: [{ id: 7, record_id: "record-a", shown: false }] });
+    clean();
+  });
+
+  it("behält beim erneuten Laden nach einem fehlgeschlagenen Kontrollabruf die noch ungespeicherten Felder", async () => {
+    await openScene("main");
+    const alert = server.alerts[0]!;
+    const rule = createSceneRule(alert, "channel.raid", "rule-retry-after-read-error");
+    act(() => { editor.edits!.putNewAlert(alert, rule); });
+    let attempts = 0;
+    server.refuse = (call) => {
+      if (!call.path.endsWith("/content")) return null;
+      attempts += 1;
+      if (attempts === 2) {
+        server.sceneRules = [{ record_id: rule.record_id, event_type: rule.event_type,
+          choices: [{ actions: [{ type: "alert", alert_id: alert.id }] }] }];
+        server.misread = (path) => path === "/rules" ? Response.json({ error: "internal" }, { status: 500 }) : null;
+      }
+      throw new TypeError("Failed to fetch");
+    };
+    await save();
+    fireEvent.click(eye("widget:7"));
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("Keine Verbindung. Dein Entwurf bleibt hier.")).toBeInTheDocument();
+    server.misread = null;
+    fireEvent.click(button("Neu laden"));
+    await reopened();
+
+    expect(saveButton()).toBeEnabled();
+    expect(contents()[1]).toEqual({ rules: [rule], widgets: [{ id: 7, record_id: "record-a", shown: false }] });
+    server.refuse = null;
+    await save();
+    expect(contents()[2]).toEqual({ widgets: [{ id: 7, record_id: "record-a", shown: false }] });
+  });
+
+  it("behandelt eine nach Verwerfen erneut gesendete Regel als ersten Versuch des neuen Entwurfs", async () => {
+    await openScene("main");
+    const alert = server.alerts[0]!;
+    const rule = createSceneRule(alert, "channel.raid", "rule-after-discard");
+    act(() => { editor.edits!.putNewAlert(alert, rule); });
+    server.refuse = (call) => { if (call.path.endsWith("/content")) throw new TypeError("Failed to fetch"); return null; };
+    await save();
+    discard();
+
+    act(() => { editor.edits!.putNewAlert(alert, rule); });
+    server.refuse = (call) => {
+      if (!call.path.endsWith("/content")) return null;
+      server.sceneRules = [{ record_id: rule.record_id, event_type: rule.event_type,
+        choices: [{ actions: [{ type: "alert", alert_id: alert.id }] }] }];
+      throw new TypeError("Failed to fetch");
+    };
+    await save();
+    expect(saveState()).toBe("Alle Änderungen gespeichert");
   });
 
   it("behält ohne Verbindung den Entwurf und verlangt „Neu laden“ vor dem nächsten Speichern", async () => {

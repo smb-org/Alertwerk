@@ -1,5 +1,5 @@
 /** Texte zu den Szenen. */
-import { OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, type OverlayInfo } from "../../shared/overlays";
+import { OVERLAY_NAME_MAX, OVERLAY_SIZE_MAX, OVERLAY_SIZE_MIN, SCENE_RULE_LIMIT, type OverlayInfo } from "../../shared/overlays";
 import { WIDGET_PLACE_LIMIT, type WidgetKind } from "../../shared/widgets";
 import { ApiError } from "../data/api";
 import { channelError, sceneMessages } from "../sections/channel-errors";
@@ -10,6 +10,7 @@ import { contentFieldOf } from "./scene-content";
 import { isEmptyDraft, type ContentBlock, type NamedItem, type RowChange, type ShowBlock, type TakenContent } from "./scene-draft";
 
 const sizeText = `Breite und Höhe müssen zwischen ${String(OVERLAY_SIZE_MIN)} und ${String(OVERLAY_SIZE_MAX)} Pixeln liegen.`;
+export const SCENE_RULE_LIMIT_TEXT = `Mit einem „Speichern“ gehen höchstens ${String(SCENE_RULE_LIMIT)} neue Auslöser. Speichere die Szene, dann geht der nächste.`;
 
 const fieldTexts: Record<string, string> = {
   "name text": `Gib einen Namen mit 1 bis ${String(OVERLAY_NAME_MAX)} Zeichen ein.`,
@@ -69,6 +70,7 @@ export function cropElsewhereText(further: readonly string[], scenes: Parameters
 
 const rowChangeTexts: Record<RowChange, string> = {
   added: "kommt dazu",
+  copy: "neue Kopie",
   taken_out: "wird entfernt",
   taken_out_elsewhere: "nebenan entfernt",
   switched_on: "wird eingeschaltet",
@@ -206,6 +208,12 @@ export function saveRefusedText(error: ApiError, name: string | undefined, widge
   }
   if (code === "body_too_large") return `Das sind zu viele Änderungen auf einmal. ${NOT_SAVED}`;
   if (code === "topfi_busy") return `${sceneErrorText(error)} ${NOT_SAVED}`;
+  const isRuleFieldError = code === "validation_failed" && (data?.fields ?? []).some(({ field = "" }) => /^rules(?:\[|$)/u.test(field));
+  if (data?.kind === "rule" || isRuleFieldError) {
+    const reason = code === "rule_limit" ? "Die maximale Anzahl an Regeln ist erreicht."
+      : code === "validation_failed" ? "Die Regelangaben sind ungültig." : sceneErrorText(error);
+    return `Die Regel${name ? ` „${name}“` : ""} konnte nicht angelegt werden: ${reason} ${NOT_SAVED} Lege sie unter „Regeln“ an.`;
+  }
   if (name === undefined) return sceneErrorText(error);
   if (data?.kind === "widget" && showRefused.has(code)) {
     // Einer fremden Seite kann nur die Adresse fehlen.
@@ -218,6 +226,14 @@ export function saveRefusedText(error: ApiError, name: string | undefined, widge
     return `„${name}“: ${widgetErrorText(new ApiError(error.status, code, { fields: named }))} ${NOT_SAVED}`;
   }
   return `„${name}“: ${sceneErrorText(error)} ${NOT_SAVED}`;
+}
+
+/** Die ausstehende Regel ließ sich nicht speichern, weil Alert oder Regel in einem anderen Tab geändert wurden. */
+export function sceneRuleConflictText(name: string | undefined, code: string): string {
+  const alert = name ? `„${name}“` : "Der Alert";
+  return code === "rule_alert_off"
+    ? `${alert} ist in der Szene inzwischen ausgeschaltet. Nichts ist gespeichert. Schalte ihn ein und speichere noch einmal.`
+    : `${alert} oder seine Regel wurde inzwischen geändert. Nichts ist gespeichert. Prüfe den Alert und speichere noch einmal.`;
 }
 
 /** Warum sich geänderter Inhalt nicht speichern lässt. Nie mit dem, was im Feld steht. */
@@ -251,6 +267,8 @@ export const OPEN_WIDGET_LABEL = "Unter „Widgets“ einstellen";
 export const UNKNOWN_KIND_TEXT = "Diese Art lässt sich hier nicht einstellen.";
 /** Neben `HELD_IN_WIDGETS_TEXT`. */
 export const GO_TO_WIDGETS_LABEL = "Zu „Widgets“";
+export const GO_TO_ALERTS_LABEL = "Zu „Alerts“";
+export const GO_TO_RULES_LABEL = "Zu „Regeln“";
 export const OPEN_TOPFI_LABEL = "Topfi einstellen";
 export const ONLY_HERE_TEXT = "Liegt nur in dieser Szene.";
 export const NO_RULE_TEXT = "In keiner Regel.";
@@ -274,7 +292,6 @@ export function groupStateText(on: number, total: number): { text: string; isUni
 export const ADD_LABEL = "Hinzufügen";
 export const EMPTY_SCENE_TEXT = "Hier liegt noch nichts. Mit „Hinzufügen“ holst du Widgets und Alerts in die Szene.";
 export const ADD_FOOT_TEXT = "Neues ist sofort angelegt und bleibt in seiner Bibliothek. In der Szene gilt alles erst mit „Speichern“.";
-export const NEW_ALERTS_TEXT = "Neue Alerts legst du unter „Alerts“ an.";
 
 export const addTitle = (scene: string): string => `Zu ${scene} hinzufügen`;
 
@@ -309,12 +326,38 @@ export const ONCE_FETCH_TEXT = "Nur einmal, holt das vorhandene dazu";
 export const ONCE_HERE_TEXT = "Nur einmal, liegt schon hier";
 export const CREATING_TEXT = "Wird angelegt …";
 export const CREATE_UNCLEAR_TEXT = "Ob das Widget angelegt wurde, ist unklar. Steht es unter „Vorhandenes“, hole es von dort dazu.";
+export const COPY_UNCLEAR_TEXT = "Ob die Kopie angelegt wurde, ist unklar. Prüfe „Vorhandenes“, bevor du es erneut versuchst.";
+export const COPY_REVISION_TEXT = "Das Original hat sich geändert. Die Widgets wurden neu geladen. Prüfe den Konflikt und starte die Kopie erneut.";
+export const COPY_GONE_TEXT = "Das Original gibt es nicht mehr. Die Widgets wurden neu geladen.";
+export const COPY_EXISTS_TEXT = "Eine Kopie mit diesem Namen gibt es schon. Suche sie unter „Vorhandenes“.";
+export const COPY_CREATED_TEXT = (copy: string, source: string): string =>
+  `Kopie „${copy}“ angelegt. „${source}“ bleibt, wie es ist. In der Szene gilt sie erst mit „Speichern“.`;
+export const COPY_CREATED_ELSEWHERE_TEXT = (copy: string): string =>
+  `„${copy}“ ist angelegt und steht unter „Widgets“. In die Szene kam sie nicht.`;
+export const COPY_CONFLICT_BLOCKED_TEXT = "Entscheide erst den Konflikt am Inhalt, bevor du kopierst.";
+export const COPY_INPUT_BLOCKED_TEXT = "Prüfe den Inhalt, bevor du kopierst.";
+export const COPY_REMOVED_BLOCKED_TEXT = "Das Widget ist in dieser Szene zum Entfernen vorgemerkt.";
 /** Dasselbe, wenn das Fenster nicht mehr offen ist. */
 export const CREATE_UNCLEAR_AWAY_TEXT = "Ob das Widget angelegt wurde, ist unklar. Sieh unter „Widgets“ nach.";
 export const createdText = (name: string): string => `„${name}“ angelegt. In der Szene gilt es erst mit „Speichern“.`;
 export const createdElsewhereText = (name: string): string => `„${name}“ ist angelegt und steht unter „Widgets“. In die Szene kam es nicht.`;
 export const createdLockedText = (name: string): string =>
   `„${name}“ ist angelegt, kam aber nicht in die Szene: Der Editor ist gerade gesperrt. Es steht unter „Widgets“.`;
+export const CREATE_ALERT_UNCLEAR_TEXT = "Ob der Alert angelegt wurde, ist unklar. Steht er unter „Vorhandenes“, hole ihn von dort dazu.";
+export const CREATE_ALERT_UNCLEAR_AWAY_TEXT = "Ob der Alert angelegt wurde, ist unklar. Sieh unter „Alerts“ nach.";
+export const createdAlertText = (name: string, hasRule: boolean): string =>
+  `„${name}“ angelegt. In der Szene gilt er erst mit „Speichern“.${hasRule ? " Die Regel entsteht dann mit." : ""}`;
+export const createdAlertElsewhereText = (name: string): string => `„${name}“ ist angelegt und steht unter „Alerts“. In die Szene kam er nicht.`;
+export const createdAlertLockedText = (name: string): string =>
+  `„${name}“ ist angelegt, kam aber nicht in die Szene: Der Editor ist gerade gesperrt. Er steht unter „Alerts“.`;
+export function sceneAlertLeaveText(alerts: readonly { name: string; hasRule: boolean }[]): string | undefined {
+  if (alerts.length === 0) return undefined;
+  return alerts.map(({ name, hasRule }) => hasRule
+    ? `Speichern legt „${name}“ in die Szene und legt die Regel an. Verwerfen lässt ihn unter „Alerts“, ohne Auslöser.`
+    : `Speichern legt „${name}“ in die Szene. Verwerfen lässt ihn unter „Alerts“, ohne Auslöser.`).join(" ");
+}
+export const NO_ALERT_NAME_TEXT = "Gib einen Namen ein.";
+export const ALERT_NAME_LONG_TEXT = "Der Name darf höchstens 80 Zeichen lang sein.";
 /** Nach „Verwerfen“: Neu Angelegtes bleibt. */
 export function staysInLibraryText(names: readonly string[]): string {
   const quoted = names.map((name) => `„${name}“`);
@@ -322,9 +365,25 @@ export function staysInLibraryText(names: readonly string[]): string {
     : `${quoted.slice(0, -1).join(", ")} und ${quoted.at(-1)!} bleiben unter „Widgets“.`;
 }
 
+/** Nach dem Verwerfen: Ein neuer Alert bleibt ohne seine ausstehende Regel in der Bibliothek. */
+export function staysInAlertsText(names: readonly string[]): string {
+  const quoted = names.map((name) => `„${name}“`);
+  const listed = quoted.length === 1 ? quoted[0]! : `${quoted.slice(0, -1).join(", ")} und ${quoted.at(-1)!}`;
+  return `${listed} ${quoted.length === 1 ? "bleibt" : "bleiben"} unter „Alerts“, ohne Auslöser.`;
+}
+
+/** Nach dem Verwerfen bleibt der Alert in der Szene, seine ausstehende Regel fällt weg. */
+export function staysInSceneWithoutTriggerText(names: readonly string[]): string {
+  const quoted = names.map((name) => `„${name}“`);
+  const listed = quoted.length === 1 ? quoted[0]! : `${quoted.slice(0, -1).join(", ")} und ${quoted.at(-1)!}`;
+  return `${listed} ${quoted.length === 1 ? "hat" : "haben"} noch keinen Auslöser.`;
+}
+
 /** Die Statuszeile nach dem Wählen. */
 export const addedText = (target: "topfi" | "other", name: string): string =>
   target === "topfi" ? "Topfi zieht mit „Speichern“ hierher." : `„${name}“ kommt mit „Speichern“ dazu.`;
+export const RULE_COMES_TEXT = "Regel kommt dazu";
+export const RULE_RESTING_TEXT = "Der Auslöser entsteht erst, wenn der Alert hier an ist.";
 
 /* Das Fenster „Alert testen“. */
 export const TEST_LABEL = "Testen";

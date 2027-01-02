@@ -11,6 +11,7 @@ import { SceneEditor } from "../../src/dashboard/scenes/SceneEditor";
 import type { SceneRequest } from "../../src/dashboard/scenes/scene-geometry";
 import { useSceneConfig, type ConfigResponse } from "../../src/dashboard/scenes/use-scene-config";
 import { useSceneDraft, type AlertsResponse, type SceneEdits, type TopfiResponse } from "../../src/dashboard/scenes/use-scene-draft";
+import { useCreateAlert } from "../../src/dashboard/scenes/use-create-alert";
 import { confirmLive } from "../../src/dashboard/shell/live-ask";
 import { SaveBar } from "../../src/dashboard/shell/SaveBar";
 import { Toasts } from "../../src/dashboard/shell/Toasts";
@@ -44,19 +45,24 @@ export const server = {
   mainSize: { w: 1920, h: 1080 },
   media: [] as EditorMedia[],
   rules: [] as EditorPreviewRule[] | undefined,
+  sceneRules: [] as Array<{ record_id?: string; event_type?: string; position?: number; is_fallback?: boolean; include_gifts?: boolean;
+    always_actions?: Array<{ type?: string; alert_id?: number }>;
+    choices?: Array<{ actions?: Array<{ type?: string; alert_id?: number }> }> }>,
   mediaStatus: "ready" as "ready" | "loading" | "error",
   sent: [] as Sent[],
   reads: [] as string[],
   /** Hält jeden Schreibaufruf auf, bis er freigegeben ist. */
   gate: null as Promise<void> | null,
   refuse: null as ((call: Sent) => Response | null) | null,
+  /** Schreibt einen Szenenauftrag serverseitig, verliert aber seine Antwort. */
+  loseAfterWrite: false,
   /** Beantwortet jeden Leseaufruf anders. */
   misread: null as ((path: string) => Response | Promise<Response> | null) | null,
-  topfiSettingsOpened: 0, alertsOpened: 0, widgetsOpened: [] as number[]
+  topfiSettingsOpened: 0, alertsOpened: 0, alertIdsOpened: [] as number[], rulesOpened: 0, widgetsOpened: [] as number[]
 };
 
 /** Der Entwurf des offenen Editors, für das, was noch kein Feld hat. */
-export const editor = { edits: null as SceneEdits | null };
+export const editor = { edits: null as SceneEdits | null, createAlert: null as ReturnType<typeof useCreateAlert> | null };
 
 export function alertWith(frame: AlertFrame | undefined, further: AlertPlaceInfo[] = [], patch: Partial<EditorAlert> = {}): EditorAlert {
   const base = sceneAlert();
@@ -68,10 +74,10 @@ export function alertWith(frame: AlertFrame | undefined, further: AlertPlaceInfo
 function saveContent(key: string, body: SceneContent): Response {
   const { x, y, sw } = server.topfi.scene_place;
   const saved = applyContent({ scenes: server.scenes, alerts: server.alerts, widgets: server.widgets, topfi: { x, y, sw },
-    mainSize: server.mainSize }, key, body);
+    rules: server.sceneRules, mainSize: server.mainSize }, key, body);
   if (saved instanceof Response) return saved;
-  const { topfi, ...rest } = saved.state;
-  Object.assign(server, rest, { topfi: { scene_place: topfi } });
+  const { topfi, rules, ...rest } = saved.state;
+  Object.assign(server, rest, { sceneRules: rules ?? [], topfi: { scene_place: topfi } });
   return saved.answer;
 }
 
@@ -80,6 +86,13 @@ function answerWrite(call: Sent): Response {
   if (special) return special;
   const { path, body } = call;
   if (path === "/test") return Response.json({ ok: true });
+  if (path === "/alerts" && call.method === "POST") {
+    const id = Math.max(0, ...server.alerts.map((item) => item.id)) + 1;
+    const created: EditorAlert = { id, record_id: `rec-alert-${String(id)}`, name: String(body.name), revision: 1,
+      doc: body.doc as EditorAlert["doc"], places: [] };
+    server.alerts = [...server.alerts, created];
+    return Response.json(created, { status: 201 });
+  }
   if (path === "/widgets" && call.method === "POST") return Response.json(createWidget(String(body.kind), String(body.name)));
   const content = /^\/overlays\/([^/]+)\/content$/u.exec(path);
   if (content) return saveContent(content[1]!, body as SceneContent);
@@ -116,7 +129,7 @@ export function startServer(): void {
     alerts: [alertWith({ w: 800, h: 400, x: 10, y: 20, sw: 40 }, [{ overlay: "irl", on: false, place: null }])],
     widgets: [widget([{ overlay: "main", place: { x: 10, y: 20, sw: 20 } }, { overlay: "irl", place: { x: 50, y: 60, sw: 30 } }])],
     topfi: { scene_place: { x: 60, y: 30, sw: 20 } }, mainSize: { ...mainSize }, media: [], rules: [], mediaStatus: "ready", sent: [], reads: [], gate: null, refuse: null,
-    misread: null, topfiSettingsOpened: 0, alertsOpened: 0, widgetsOpened: []
+    misread: null, loseAfterWrite: false, sceneRules: [], topfiSettingsOpened: 0, alertsOpened: 0, alertIdsOpened: [], rulesOpened: 0, widgetsOpened: []
   } satisfies typeof server);
   vi.mocked(confirmLive).mockReset().mockReturnValue(true);
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
@@ -126,7 +139,14 @@ export function startServer(): void {
     if (method !== "GET") {
       const call = { method, path, body: JSON.parse(String(init.body)) as Record<string, unknown> };
       server.sent.push(call);
-      const answer = Promise.resolve(server.gate).then(() => answerWrite(call));
+      const answer = Promise.resolve(server.gate).then(() => {
+        const response = answerWrite(call);
+        if (server.loseAfterWrite && path.endsWith("/content") && response.ok) {
+          server.loseAfterWrite = false;
+          throw new TypeError("offline");
+        }
+        return response;
+      });
       const { signal } = init;
       if (!signal) return answer;
       // Wie `fetch`: Nach dem Abbruch kommt nichts mehr an, der Server arbeitet trotzdem weiter.
@@ -140,6 +160,7 @@ export function startServer(): void {
     switch (path) {
       case "/overlays": return Response.json({ overlays: server.scenes });
       case "/alerts": return Response.json({ alerts: server.alerts });
+      case "/rules": return Response.json({ rules: server.sceneRules });
       case "/widgets": return Response.json({ widgets: server.widgets });
       case "/topfi": return Response.json(server.topfi);
       case "/config": return Response.json({ config: { alert_box: { preset: "16:9", ...server.mainSize } }, revision: 1 });
@@ -169,8 +190,11 @@ function Harness({ sceneKey, ownStore, request: jump }: { sceneKey: string; ownS
   const shown = list?.find(({ key }) => key === sceneKey);
   const edits = useSceneDraft({ channelId: "1234", store: ownStore, active: true, backgroundPending: config.backgroundPending,
     shown: { key: sceneKey, state: shown || sceneKey === "main" ? "ready" : list ? "gone" : "loading" },
-    alertsQuery, configQuery, topfiQuery, widgetsQuery, scenesQuery, onOpenWidget: openWidget });
-  useEffect(() => { editor.edits = edits; });
+    alertsQuery, configQuery, topfiQuery, widgetsQuery, scenesQuery, onOpenWidget: openWidget,
+    onOpenAlerts: (id) => { server.alertsOpened += 1; if (id !== undefined) server.alertIdsOpened.push(id); },
+    onOpenRules: () => { server.rulesOpened += 1; } });
+  const createAlert = useCreateAlert("1234", true, sceneKey);
+  useEffect(() => { editor.edits = edits; editor.createAlert = createAlert; });
   return <>
     <SceneEditor channelId="1234" role="owner" info={shown} active request={jump} requestLoading={false} sceneKey={sceneKey}
       alerts={edits.alerts} media={server.media} topfiSubtitles config={config} edits={edits} testSource={testSource} onOpenList={() => undefined}

@@ -87,7 +87,7 @@ import type { ChangeActor, ChatSlotState } from "../shared/changes";
 import { ACTOR_MISSING, actorFromHeaders, isChangeActor, requestNeedsActor } from "./changes/actor";
 import { recordMember, type MemberChange } from "./changes/members";
 import { countRuleHistory, ruleFromDraft } from "./rule-check";
-import { newRulePosition } from "./rule-position";
+import { checkNewRule, writeNewRule } from "./rule-create";
 import { giftPreviewFields, normalizeGiftPayload, resolvePreviewAs } from "./rule-preview";
 import { lookupUsers } from "./user-lookup";
 
@@ -395,7 +395,9 @@ export abstract class ChannelAdmin extends ChannelIngest {
   }
 
   private async handleOverlays(request: Request, path: string, actor: ChangeActor): Promise<Response | null> {
-    const response = await handleOverlayRoute({ ...this.widgetContext(),
+    const response = await handleOverlayRoute({ ...this.chatActivationContext(), ...this.widgetContext(),
+      references: () => this.references(),
+      applySubscriptionCoverageChange: (now, update) => this.applySubscriptionCoverageChange(now, update),
       confirmRole: (person, roles) => confirmActor(this.env, this.directoryChannelId() ?? "", person, sessionEpochOf(request), roles),
       refreshOverlayTokens: () => this.refreshOverlayTokens(),
       bumpTopfiVersion: () => { this.bumpTopfiOverlayConfigVersion(); },
@@ -601,45 +603,12 @@ export abstract class ChannelAdmin extends ChannelIngest {
 
   private createRule(value: Record<string, unknown>, actor: ChangeActor): Response {
     if (value.expected_revision !== 0) return apiError("invalid_expected_revision", 400);
-    if (!(RULE_EVENT_TYPES as readonly unknown[]).includes(value.event_type)) {
-      return apiValidation([{ field: "event_type", code: "event_type" }]);
-    }
-    const eventType = value.event_type as RuleEventType;
-    const draft: Record<string, unknown> = { ...value, is_fallback: false, is_legacy_fallback: false };
-    delete draft.activation;
-    delete draft.after_record_id;
-    const errors = validateRule(draft, eventType);
-    if (errors.length > 0) return apiValidation(errors);
-    const conditions = draft.conditions as RuleConditions;
-    const referenceError = validateRuleReferences(this.references(), conditions, value.always_actions, value.choices);
-    if (referenceError) return apiValidation([referenceError]);
-    const count = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM rule WHERE event_type = ?", eventType).one().n;
-    if (count >= 100) return apiError("rule_limit", 409);
+    const rule = checkNewRule({ sql: this.ctx.storage.sql, references: this.references() }, value);
+    if ("ok" in rule) return rule.fields ? apiValidation(rule.fields) : apiError(rule.error, rule.status);
     const now = Date.now();
     const needsBefore = ruleNeeds(this.chatActivationContext());
-    const position = newRulePosition(this.ctx.storage.sql, eventType, value.after_record_id);
-    if (position === null) return apiValidation([{ field: "after_record_id", code: "not_found" }]);
-    const changes = this.changeContext();
-    const recordId = crypto.randomUUID();
-    const id = this.applySubscriptionCoverageChange(now, () => changeElement(changes, { kind: "rule", key: recordId, actor, now }, () => {
-      this.ctx.storage.sql.exec(
-        "UPDATE rule SET position = position + 1 WHERE event_type = ? AND position >= ?",
-        eventType, position);
-      this.ctx.storage.sql.exec(
-        `INSERT INTO rule (event_type, position, enabled, name, conditions, text_override, cooldown_s,
-           cooldown_scope, priority, is_fallback, always_actions, choices, needs_remote, tts_user_text, updated_at, record_id,
-           include_gifts)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
-        eventType, position, value.enabled === false ? 0 : 1, String(value.name).trim(),
-        JSON.stringify(conditions), typeof value.text_override === "string" ? value.text_override : null,
-        value.cooldown_s, value.cooldown_scope, value.priority,
-        JSON.stringify(value.always_actions), JSON.stringify(value.choices),
-        ruleNeedsRemote(eventType, conditions) ? 1 : 0,
-        value.tts_user_text === true ? 1 : value.tts_user_text === false ? 0 : null, now, recordId,
-        value.include_gifts === true ? 1 : 0
-      );
-      return this.ctx.storage.sql.exec<{ id: number }>("SELECT last_insert_rowid() AS id").one().id;
-    }));
+    const id = this.applySubscriptionCoverageChange(now, () =>
+      writeNewRule(this.changeContext(), rule, crypto.randomUUID(), actor, now));
     this.invalidateRuleCache();
     followRuleNeeds(this.chatActivationContext(), needsBefore);
     return apiJson({ ...this.readRule(id), revision: 1 }, 201);

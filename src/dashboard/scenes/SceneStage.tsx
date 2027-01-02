@@ -14,6 +14,8 @@ import { isWidgetEmpty } from "../widgets/widget-texts";
 import { alertGeometry, aspectOfWidget, isWidgetTarget, parseTarget, stackLabels, widgetTarget, type SceneTarget,
   type TopfiFrame } from "./scene-geometry";
 import { alertIcon, type SceneIconKind } from "./scene-rows";
+import { pendingRuleForAlert } from "./scene-new-alert";
+import type { SceneDraft } from "./scene-draft";
 import type { SceneSelection } from "./scene-selection";
 import { OFF_TEXT } from "./scene-texts";
 import { SceneIcon } from "./SceneIcon";
@@ -21,7 +23,8 @@ import { commitFocusedField } from "./SceneValues";
 import { useSceneDrag, type DragPreview } from "./use-scene-drag";
 import type { SceneEdits } from "./use-scene-draft";
 
-interface SceneStageProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hold" | "place"> {
+interface SceneStageProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hold" | "place" | "isPeeking"> {
+  draft: SceneDraft;
   sceneSize: CanvasSize;
   /** Leinwand der Alerts ohne eigenen Rahmen. */
   mainSize: CanvasSize;
@@ -63,7 +66,7 @@ interface SceneStageProps extends Pick<SceneEdits, "isReady" | "isLocked" | "hol
 }
 
 /** Die Szene im Kleinen: Ziele wählen, ziehen und an den Ecken skalieren. */
-export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, media, background, active, selectedId, selection, picksSeveral,
+export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, media, background, active, selectedId, selection, picksSeveral, draft, isPeeking,
   onTargets, stageTargets, positions, hiddenPositions, frameOf, placeOf, topfiFrame, topfiSubtitles, topfiPreviewUrl, isReady, isLocked, dragPreview, onDragPreview,
   onSelect, onClear, onToggle, onOpen, onEditWidget, hold, place, player }: SceneStageProps) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -106,6 +109,10 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
   }
 
   const topfiDisabled = !isReady("topfi");
+  const iconForAlert = (alert: EditorAlert): SceneIconKind => {
+    const pending = isPeeking ? undefined : pendingRuleForAlert(draft, alert.record_id);
+    return pending ? { type: "alert", event: pending.event_type } : alertIcon(alert);
+  };
   const topfiDrag = dragPreview?.get("topfi");
   return <div ref={stageRef} className="scene-stage" data-scene-stage data-bg={image.dataBg}
     aria-label="Konfigurierte Szene" data-crowded={alerts.filter(({ id }) => stageTargets.has(id)).length > 12 ? "" : undefined}
@@ -120,7 +127,7 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
       const frameDisabled = !isReady(alert.id);
       const isGhost = !onTargets.has(alert.id);
       return <div key={alert.id} className={`scene-frame ${isGhost ? "is-ghost" : selected ? "is-selected" : "is-outline"}`} data-scene-id={alert.id}
-        {...(isGhost ? ghost : { tabIndex: frameDisabled ? -1 : 0 })} data-event-kind={eventKindOf(alert)}
+        {...(isGhost ? ghost : { tabIndex: frameDisabled ? -1 : 0 })} data-event-kind={eventKindOf(iconForAlert(alert))}
         data-scene-alert={alert.id} role="group" aria-label={`${alert.name} in der Szene${selected && (picksSeveral || selection.length > 1) ? ", gewählt" : ""}`}
         aria-disabled={frameDisabled}
         style={{ left: `${String(dragGeometry?.x ?? frame.x)}%`, top: `${String(dragGeometry?.y ?? frame.y)}%`,
@@ -171,7 +178,7 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
       const isGhost = !onTargets.has(alert.id);
       return <span key={`scene-label-${String(alert.id)}`} className={`scene-frame-name${selection.includes(alert.id) || isGhost ? " is-selected" : ""}`} data-scene-label={alert.id}
         style={{ left: `${String(label.x)}%`, top: `calc(${String(label.y)}% + ${String(3 + label.stackIndex * 19)}px)`,
-          zIndex: selection.includes(alert.id) || isGhost ? 11 : 9 }}><SceneIcon icon={alertIcon(alert)} size={14} />{isGhost ? offName(alert.name) : alert.name}</span>;
+          zIndex: selection.includes(alert.id) || isGhost ? 11 : 9 }}><SceneIcon icon={iconForAlert(alert)} size={14} />{isGhost ? offName(alert.name) : alert.name}</span>;
     })}
     {hasTopfi && stageTargets.has("topfi") && (() => {
       const label = labelPositions.get("topfi");
@@ -187,8 +194,7 @@ export function SceneStage({ sceneSize, mainSize, alerts, hasTopfi, widgets, med
 const offName = (name: string): string => `${name} · ${OFF_TEXT}`;
 
 /** Die Linie seines Ereignisses gibt dem Rahmen die Farbe. */
-function eventKindOf(alert: EditorAlert): string | undefined {
-  const icon: SceneIconKind = alertIcon(alert);
+function eventKindOf(icon: SceneIconKind): string | undefined {
   return icon.type === "alert" && icon.event ? eventKind(icon.event) : undefined;
 }
 
@@ -208,7 +214,7 @@ const AlertContent = memo(function AlertContent({ alert, media, mainSize }: {
     ariaLabel={`Vorschau: ${alert.name}`} ttsActive={alert.doc.tts.enabled} active />;
 });
 
-/** Focus alone selects nothing: tabbing past would hand the shared fields to another target. */
+/** Allein der Fokus wählt nichts aus: Beim Weitergehen per Tab würden die Felder zu einem anderen Ziel gehören. */
 function selectOnKey(event: ReactKeyboardEvent<HTMLElement>, select: () => void): void {
   if ((event.key !== "Enter" && event.key !== " ") || event.target !== event.currentTarget) return;
   event.preventDefault();

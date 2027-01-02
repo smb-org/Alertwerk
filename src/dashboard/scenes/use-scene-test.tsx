@@ -14,6 +14,7 @@ import { firstPick, savedScenesOf, testEntries, testStand } from "./scene-test";
 import type { SceneSelection } from "./scene-selection";
 import { PLAY_AGAIN_LABEL, playEndedText, playingText, playStoppedText, SOUND_BLOCKED_TEXT, TEST_LOADING_TEXT, TEST_NO_MEDIA_TEXT,
   testText } from "./scene-texts";
+import { activePendingSceneRules } from "./scene-new-alert";
 import type { SceneColumns } from "./use-scene-columns";
 import type { SceneEdits } from "./use-scene-draft";
 
@@ -96,7 +97,11 @@ export function useSceneTest({ channelId, sceneKey, active, alerts, edits, sourc
   useEffect(() => isOpen ? () => clearToastIf(blockedToast.current) : undefined, [isOpen]);
 
   const runs = useRef(0);
-  const typeOf = (alert: EditorAlert): string => initialPreviewTypeForAlert(alert, rules ?? []);
+  const typeOf = (alert: EditorAlert): string => {
+    const pending = activePendingSceneRules(edits.draft).find(({ alert: target }) => target.record_id === alert.record_id);
+    return initialPreviewTypeForAlert(alert, pending ? [{ event_type: pending.event_type,
+      always_actions: [{ type: "alert", alert_id: alert.id }] }] : rules ?? []);
+  };
 
   /** Nur im Klick oder gleich danach: Sonst lässt der Browser Ton und Stimme nicht zu. */
   function begin(alert: EditorAlert, isInObs: boolean): void {
